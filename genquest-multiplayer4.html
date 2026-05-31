@@ -1,0 +1,1622 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>GEN-QUEST Multiplayer</title>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js">
+
+// ══════════════════════════
+// TEACHER MODE
+// ══════════════════════════
+let isTeacher = false;
+let teacherRooms = {}; // code -> ref
+let teacherSnaps = {}; // code -> snap
+
+function goTeacher(){
+  isTeacher = true;
+  goScreen('teacher');
+}
+
+async function doCreateTeacher(){
+  if(!db){ toast('Firebase nicht verbunden!'); return; }
+  if(Object.keys(teacherRooms).length >= 20){
+    toast('⚠️ Maximum 20 Gruppen gleichzeitig!', 3500);
+    return;
+  }
+  const roomTheme = getNextRoomName();
+  const code = mkCode();
+  showW('Raum wird erstellt...');
+  try{
+    const ref = db.ref('rooms/'+code);
+    await ref.set({
+      code, host:'teacher', status:'lobby',
+      groupName: roomTheme.name,
+      groupEmoji: roomTheme.emoji,
+      groupColor: roomTheme.color,
+      groupBg: roomTheme.bg,
+      players:{}, game:null, teacherRoom:true
+    });
+    teacherRooms[code] = ref;
+    ref.on('value', s=>{
+      if(!s.exists()) return;
+      teacherSnaps[code] = s.val();
+      renderTeacherRooms();
+    });
+    hideW();
+    toast(roomTheme.emoji+' '+roomTheme.name+' erstellt! ✅');
+  }catch(e){ hideW(); toast('Fehler: '+e.message); }
+}
+
+function renderTeacherRooms(){
+  const el = document.getElementById('teacher-rooms');
+  if(!el) return;
+  const codes = Object.keys(teacherSnaps);
+  if(codes.length===0){
+    el.innerHTML='<div style="text-align:center;padding:20px;color:var(--muted);font-size:.9rem;">📋 Noch keine Räume.<br>Gib einen Gruppennamen ein und drücke ➕</div>';
+    return;
+  }
+  el.innerHTML = codes.map(code=>{
+    const snap = teacherSnaps[code];
+    const ps = Object.values(snap.players||{});
+    const status = snap.status;
+    const statusLabel = status==='lobby'?'Warteraum':status==='playing'?'Läuft':'Beendet';
+    const statusClass = status==='lobby'?'rs-lobby':status==='playing'?'rs-playing':'rs-finished';
+    const playerList = ps.length===0
+      ? 'Noch keine Spieler'
+      : ps.map(p=>{
+          const ch = getChar(p.charId||'blue');
+          return `<span title="${p.name}" style="font-size:1rem;">${ch.svg.replace(/<svg[^>]*>/,'<svg viewBox="0 0 120 140" style="width:16px;height:19px;">').replace('</svg>','</svg>')}</span>`;
+        }).join(' ');
+
+    const gName = snap.groupName || code;
+    const playerRows = ps.map(p=>{
+      const ch = getChar(p.charId||'blue');
+      const svgInner = ch.svg.replace(/<svg[^>]*>/,'').replace('</svg>','');
+      return `<div style="display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.05);">
+        <div style="width:26px;height:26px;border-radius:50%;background:${ch.bg};display:flex;align-items:center;justify-content:center;flex-shrink:0;border:1.5px solid ${ch.color};">
+          <svg viewBox="0 0 120 140" style="width:17px;height:20px;">${svgInner}</svg>
+        </div>
+        <span style="font-weight:800;font-size:.82rem;flex:1;">${p.name||'?'}</span>
+        <span style="font-size:.72rem;background:var(--card);padding:1px 6px;border-radius:8px;color:${status==='playing'?'#6ee7b7':' var(--muted)'};">Feld ${(p.pos||0)+1}</span>
+        ${p.score>0?`<span style="font-size:.72rem;color:var(--gold);font-weight:800;">${p.score}⭐</span>`:''}
+      </div>`;
+    }).join('');
+
+    return `<div class="room-tile" style="flex-direction:column;gap:0;padding:0;overflow:hidden;">
+      <!-- Header -->
+      <div style="display:flex;align-items:center;gap:10px;padding:12px 14px;background:${snap.groupBg||'rgba(255,255,255,.04)'};border-bottom:1px solid var(--border);">
+        <span style="font-size:1.8rem;">${snap.groupEmoji||'🧬'}</span>
+        <div style="flex:1;">
+          <div style="font-family:'Fredoka One',cursive;font-size:1.15rem;color:#fff;">${gName}</div>
+          <div style="display:flex;align-items:center;gap:8px;margin-top:2px;">
+            <span style="font-family:'Fredoka One',cursive;font-size:1rem;letter-spacing:.1em;color:rgba(255,255,255,.8);">${code}</span>
+            <span class="room-status ${statusClass}">${statusLabel}</span>
+            <span style="font-size:.75rem;color:rgba(255,255,255,.7);">${ps.length} Spieler</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          ${status==='lobby'&&ps.length>=2?`<button class="btn btn-primary" style="padding:7px 13px;font-size:.82rem;" onclick="teacherStart('${code}')">▶ Start</button>`:''}
+          ${status==='playing'?`<span style="font-size:.75rem;background:rgba(16,185,129,.2);color:#6ee7b7;padding:4px 8px;border-radius:10px;font-weight:800;">🟢 Live</span>`:''}
+          <button style="background:none;border:none;cursor:pointer;font-size:1rem;opacity:.5;padding:4px;" onclick="deleteRoom('${code}')" title="Raum löschen">🗑</button>
+        </div>
+      </div>
+      <!-- Players -->
+      <div style="padding:10px 14px;">
+        ${ps.length===0
+          ? '<p style="color:var(--muted);font-size:.82rem;text-align:center;padding:6px 0;">Warte auf Schüler... Code teilen!</p>'
+          : playerRows}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function teacherStart(code){
+  const snap = teacherSnaps[code];
+  if(!snap) return;
+  const ps = Object.values(snap.players||{}).sort((a,b)=>a.order-b.order);
+  if(ps.length<2){ toast('Mindestens 2 Spieler nötig!'); return; }
+  const ref = teacherRooms[code];
+  await ref.update({
+    status:'playing',
+    game:{turnOrder:ps.map(p=>p.id),currentTurn:0,phase:'roll',question:null}
+  });
+  toast('Spiel gestartet! 🚀');
+}
+
+async function deleteRoom(code){
+  if(!confirm('Raum '+code+' wirklich löschen?')) return;
+  const ref = teacherRooms[code];
+  if(ref){ ref.off(); await ref.remove(); }
+  delete teacherRooms[code];
+  delete teacherSnaps[code];
+  renderTeacherRooms();
+  toast('Raum gelöscht.');
+}
+
+// ══════════════════════════
+// SOUND ENGINE (Web Audio API)
+// ══════════════════════════
+let audioCtx = null;
+let muted = false;
+
+function getAudio(){
+  if(!audioCtx) audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+  return audioCtx;
+}
+
+function toggleMute(){
+  muted = !muted;
+  document.getElementById('mute-btn').textContent = muted ? '🔇' : '🔊';
+}
+
+function playTone(freq, duration, type='sine', vol=0.3, delay=0){
+  if(muted) return;
+  try{
+    const ctx = getAudio();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, ctx.currentTime + delay);
+    gain.gain.setValueAtTime(vol, ctx.currentTime + delay);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + duration);
+    osc.start(ctx.currentTime + delay);
+    osc.stop(ctx.currentTime + delay + duration);
+  }catch(e){}
+}
+
+function soundDice(){
+  if(muted) return;
+  // Rattling dice sound
+  [0, 0.05, 0.10, 0.15, 0.20, 0.28].forEach((d,i) => {
+    playTone(200 + Math.random()*300, 0.04, 'square', 0.12, d);
+  });
+  // Final thud
+  playTone(80, 0.15, 'sine', 0.2, 0.32);
+}
+
+function soundMove(){
+  if(muted) return;
+  // Bouncy hop sound
+  playTone(400, 0.08, 'sine', 0.2, 0);
+  playTone(600, 0.08, 'sine', 0.15, 0.09);
+}
+
+function soundCorrect(){
+  if(muted) return;
+  // Happy ascending arpeggio
+  const notes = [523, 659, 784, 1047];
+  notes.forEach((f,i) => playTone(f, 0.18, 'sine', 0.25, i*0.1));
+  // Sparkle
+  playTone(2000, 0.3, 'sine', 0.08, 0.4);
+}
+
+function soundWrong(){
+  if(muted) return;
+  // Sad descending
+  playTone(300, 0.15, 'sawtooth', 0.18, 0);
+  playTone(220, 0.15, 'sawtooth', 0.18, 0.15);
+  playTone(160, 0.25, 'sawtooth', 0.18, 0.30);
+}
+
+function soundBonus(){
+  if(muted) return;
+  // Fanfare
+  const melody = [523,523,523,659,523,659,784];
+  melody.forEach((f,i) => playTone(f, 0.12, 'square', 0.2, i*0.1));
+}
+
+function soundObstacle(){
+  if(muted) return;
+  // Alarm/warning
+  playTone(440, 0.12, 'square', 0.2, 0);
+  playTone(440, 0.12, 'square', 0.2, 0.15);
+  playTone(330, 0.3,  'square', 0.2, 0.30);
+}
+
+function soundWin(){
+  if(muted) return;
+  // Victory fanfare
+  const melody = [523,523,523,784,659,587,523,784,659,587,523];
+  melody.forEach((f,i) => {
+    playTone(f,     0.18, 'square', 0.22, i*0.12);
+    playTone(f*1.5, 0.18, 'sine',   0.10, i*0.12);
+  });
+}
+
+function soundQuestion(){
+  if(muted) return;
+  // Curious ping
+  playTone(880, 0.1, 'sine', 0.2, 0);
+  playTone(1100, 0.1, 'sine', 0.15, 0.12);
+  playTone(880, 0.15, 'sine', 0.1, 0.24);
+}
+
+</script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js">
+
+// ══════════════════════════
+// TEACHER MODE
+// ══════════════════════════
+let isTeacher = false;
+let teacherRooms = {}; // code -> ref
+let teacherSnaps = {}; // code -> snap
+
+function goTeacher(){
+  isTeacher = true;
+  goScreen('teacher');
+}
+
+async function doCreateTeacher(){
+  if(!db){ toast('Firebase nicht verbunden!'); return; }
+  if(Object.keys(teacherRooms).length >= 20){
+    toast('⚠️ Maximum 20 Gruppen gleichzeitig!', 3500);
+    return;
+  }
+  const roomTheme = getNextRoomName();
+  const code = mkCode();
+  showW('Raum wird erstellt...');
+  try{
+    const ref = db.ref('rooms/'+code);
+    await ref.set({
+      code, host:'teacher', status:'lobby',
+      groupName: roomTheme.name,
+      groupEmoji: roomTheme.emoji,
+      groupColor: roomTheme.color,
+      groupBg: roomTheme.bg,
+      players:{}, game:null, teacherRoom:true
+    });
+    teacherRooms[code] = ref;
+    ref.on('value', s=>{
+      if(!s.exists()) return;
+      teacherSnaps[code] = s.val();
+      renderTeacherRooms();
+    });
+    hideW();
+    toast(roomTheme.emoji+' '+roomTheme.name+' erstellt! ✅');
+  }catch(e){ hideW(); toast('Fehler: '+e.message); }
+}
+
+function renderTeacherRooms(){
+  const el = document.getElementById('teacher-rooms');
+  if(!el) return;
+  const codes = Object.keys(teacherSnaps);
+  if(codes.length===0){
+    el.innerHTML='<div style="text-align:center;padding:20px;color:var(--muted);font-size:.9rem;">📋 Noch keine Räume.<br>Gib einen Gruppennamen ein und drücke ➕</div>';
+    return;
+  }
+  el.innerHTML = codes.map(code=>{
+    const snap = teacherSnaps[code];
+    const ps = Object.values(snap.players||{});
+    const status = snap.status;
+    const statusLabel = status==='lobby'?'Warteraum':status==='playing'?'Läuft':'Beendet';
+    const statusClass = status==='lobby'?'rs-lobby':status==='playing'?'rs-playing':'rs-finished';
+    const playerList = ps.length===0
+      ? 'Noch keine Spieler'
+      : ps.map(p=>{
+          const ch = getChar(p.charId||'blue');
+          return `<span title="${p.name}" style="font-size:1rem;">${ch.svg.replace(/<svg[^>]*>/,'<svg viewBox="0 0 120 140" style="width:16px;height:19px;">').replace('</svg>','</svg>')}</span>`;
+        }).join(' ');
+
+    const gName = snap.groupName || code;
+    const playerRows = ps.map(p=>{
+      const ch = getChar(p.charId||'blue');
+      const svgInner = ch.svg.replace(/<svg[^>]*>/,'').replace('</svg>','');
+      return `<div style="display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.05);">
+        <div style="width:26px;height:26px;border-radius:50%;background:${ch.bg};display:flex;align-items:center;justify-content:center;flex-shrink:0;border:1.5px solid ${ch.color};">
+          <svg viewBox="0 0 120 140" style="width:17px;height:20px;">${svgInner}</svg>
+        </div>
+        <span style="font-weight:800;font-size:.82rem;flex:1;">${p.name||'?'}</span>
+        <span style="font-size:.72rem;background:var(--card);padding:1px 6px;border-radius:8px;color:${status==='playing'?'#6ee7b7':' var(--muted)'};">Feld ${(p.pos||0)+1}</span>
+        ${p.score>0?`<span style="font-size:.72rem;color:var(--gold);font-weight:800;">${p.score}⭐</span>`:''}
+      </div>`;
+    }).join('');
+
+    return `<div class="room-tile" style="flex-direction:column;gap:0;padding:0;overflow:hidden;">
+      <!-- Header -->
+      <div style="display:flex;align-items:center;gap:10px;padding:12px 14px;background:${snap.groupBg||'rgba(255,255,255,.04)'};border-bottom:1px solid var(--border);">
+        <span style="font-size:1.8rem;">${snap.groupEmoji||'🧬'}</span>
+        <div style="flex:1;">
+          <div style="font-family:'Fredoka One',cursive;font-size:1.15rem;color:#fff;">${gName}</div>
+          <div style="display:flex;align-items:center;gap:8px;margin-top:2px;">
+            <span style="font-family:'Fredoka One',cursive;font-size:1rem;letter-spacing:.1em;color:rgba(255,255,255,.8);">${code}</span>
+            <span class="room-status ${statusClass}">${statusLabel}</span>
+            <span style="font-size:.75rem;color:rgba(255,255,255,.7);">${ps.length} Spieler</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          ${status==='lobby'&&ps.length>=2?`<button class="btn btn-primary" style="padding:7px 13px;font-size:.82rem;" onclick="teacherStart('${code}')">▶ Start</button>`:''}
+          ${status==='playing'?`<span style="font-size:.75rem;background:rgba(16,185,129,.2);color:#6ee7b7;padding:4px 8px;border-radius:10px;font-weight:800;">🟢 Live</span>`:''}
+          <button style="background:none;border:none;cursor:pointer;font-size:1rem;opacity:.5;padding:4px;" onclick="deleteRoom('${code}')" title="Raum löschen">🗑</button>
+        </div>
+      </div>
+      <!-- Players -->
+      <div style="padding:10px 14px;">
+        ${ps.length===0
+          ? '<p style="color:var(--muted);font-size:.82rem;text-align:center;padding:6px 0;">Warte auf Schüler... Code teilen!</p>'
+          : playerRows}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function teacherStart(code){
+  const snap = teacherSnaps[code];
+  if(!snap) return;
+  const ps = Object.values(snap.players||{}).sort((a,b)=>a.order-b.order);
+  if(ps.length<2){ toast('Mindestens 2 Spieler nötig!'); return; }
+  const ref = teacherRooms[code];
+  await ref.update({
+    status:'playing',
+    game:{turnOrder:ps.map(p=>p.id),currentTurn:0,phase:'roll',question:null}
+  });
+  toast('Spiel gestartet! 🚀');
+}
+
+async function deleteRoom(code){
+  if(!confirm('Raum '+code+' wirklich löschen?')) return;
+  const ref = teacherRooms[code];
+  if(ref){ ref.off(); await ref.remove(); }
+  delete teacherRooms[code];
+  delete teacherSnaps[code];
+  renderTeacherRooms();
+  toast('Raum gelöscht.');
+}
+
+// ══════════════════════════
+// SOUND ENGINE (Web Audio API)
+// ══════════════════════════
+let audioCtx = null;
+let muted = false;
+
+function getAudio(){
+  if(!audioCtx) audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+  return audioCtx;
+}
+
+function toggleMute(){
+  muted = !muted;
+  document.getElementById('mute-btn').textContent = muted ? '🔇' : '🔊';
+}
+
+function playTone(freq, duration, type='sine', vol=0.3, delay=0){
+  if(muted) return;
+  try{
+    const ctx = getAudio();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, ctx.currentTime + delay);
+    gain.gain.setValueAtTime(vol, ctx.currentTime + delay);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + duration);
+    osc.start(ctx.currentTime + delay);
+    osc.stop(ctx.currentTime + delay + duration);
+  }catch(e){}
+}
+
+function soundDice(){
+  if(muted) return;
+  // Rattling dice sound
+  [0, 0.05, 0.10, 0.15, 0.20, 0.28].forEach((d,i) => {
+    playTone(200 + Math.random()*300, 0.04, 'square', 0.12, d);
+  });
+  // Final thud
+  playTone(80, 0.15, 'sine', 0.2, 0.32);
+}
+
+function soundMove(){
+  if(muted) return;
+  // Bouncy hop sound
+  playTone(400, 0.08, 'sine', 0.2, 0);
+  playTone(600, 0.08, 'sine', 0.15, 0.09);
+}
+
+function soundCorrect(){
+  if(muted) return;
+  // Happy ascending arpeggio
+  const notes = [523, 659, 784, 1047];
+  notes.forEach((f,i) => playTone(f, 0.18, 'sine', 0.25, i*0.1));
+  // Sparkle
+  playTone(2000, 0.3, 'sine', 0.08, 0.4);
+}
+
+function soundWrong(){
+  if(muted) return;
+  // Sad descending
+  playTone(300, 0.15, 'sawtooth', 0.18, 0);
+  playTone(220, 0.15, 'sawtooth', 0.18, 0.15);
+  playTone(160, 0.25, 'sawtooth', 0.18, 0.30);
+}
+
+function soundBonus(){
+  if(muted) return;
+  // Fanfare
+  const melody = [523,523,523,659,523,659,784];
+  melody.forEach((f,i) => playTone(f, 0.12, 'square', 0.2, i*0.1));
+}
+
+function soundObstacle(){
+  if(muted) return;
+  // Alarm/warning
+  playTone(440, 0.12, 'square', 0.2, 0);
+  playTone(440, 0.12, 'square', 0.2, 0.15);
+  playTone(330, 0.3,  'square', 0.2, 0.30);
+}
+
+function soundWin(){
+  if(muted) return;
+  // Victory fanfare
+  const melody = [523,523,523,784,659,587,523,784,659,587,523];
+  melody.forEach((f,i) => {
+    playTone(f,     0.18, 'square', 0.22, i*0.12);
+    playTone(f*1.5, 0.18, 'sine',   0.10, i*0.12);
+  });
+}
+
+function soundQuestion(){
+  if(muted) return;
+  // Curious ping
+  playTone(880, 0.1, 'sine', 0.2, 0);
+  playTone(1100, 0.1, 'sine', 0.15, 0.12);
+  playTone(880, 0.15, 'sine', 0.1, 0.24);
+}
+
+</script>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Fredoka+One&family=Nunito:wght@400;700;800;900&display=swap');
+*{box-sizing:border-box;margin:0;padding:0;}
+:root{--bg:#07071a;--surface:#10102e;--card:#1a1a3e;--border:rgba(255,255,255,0.08);--accent:#6d28d9;--cyan:#0891b2;--gold:#f59e0b;--red:#dc2626;--text:#f1f5f9;--muted:#94a3b8;}
+html,body{height:100%;overflow-x:hidden;}
+body{font-family:'Nunito',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;}
+body::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:0;background:radial-gradient(ellipse 80% 60% at 15% 40%,rgba(109,40,217,.15) 0%,transparent 60%),radial-gradient(ellipse 60% 50% at 85% 20%,rgba(8,145,178,.12) 0%,transparent 55%);}
+h1,h2,h3,.fredoka{font-family:'Fredoka One',cursive;}
+.screen{display:none;position:relative;z-index:1;min-height:100vh;}
+.screen.active{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;}
+#s-game{justify-content:flex-start;padding:0;}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:13px 28px;border-radius:50px;border:none;font-family:'Fredoka One',cursive;font-size:1.1rem;cursor:pointer;transition:transform .15s;white-space:nowrap;}
+.btn:active{transform:scale(.95);}
+.btn-primary{background:linear-gradient(135deg,#6d28d9,#4f46e5);color:#fff;box-shadow:0 0 24px rgba(109,40,217,.4);}
+.btn-primary:hover{box-shadow:0 0 40px rgba(109,40,217,.7);transform:translateY(-2px);}
+.btn-cyan{background:linear-gradient(135deg,#0891b2,#0e7490);color:#fff;}
+.btn-ghost{background:var(--card);color:var(--text);border:2px solid var(--border);}
+.btn-block{width:100%;}
+.input{background:var(--surface);border:2px solid var(--border);border-radius:16px;padding:13px 18px;color:var(--text);font-family:'Nunito',sans-serif;font-size:1rem;font-weight:700;outline:none;width:100%;transition:border-color .2s;}
+.input:focus{border-color:var(--accent);}
+.input::placeholder{color:var(--muted);}
+.input-code{text-align:center;font-family:'Fredoka One',cursive;font-size:2rem;letter-spacing:.2em;text-transform:uppercase;}
+.card{background:var(--card);border:2px solid var(--border);border-radius:24px;padding:26px;width:100%;max-width:480px;}
+.card-title{font-size:1.4rem;color:var(--cyan);margin-bottom:18px;font-family:'Fredoka One',cursive;}
+#s-title{text-align:center;}
+.logo{font-size:clamp(5rem,16vw,9rem);display:block;margin-bottom:8px;animation:logoPulse 2.5s ease-in-out infinite;}
+@keyframes logoPulse{0%,100%{transform:scale(1) rotate(-3deg);}50%{transform:scale(1.08) rotate(3deg);}}
+.game-title{font-size:clamp(3.2rem,11vw,6.5rem);line-height:1;background:linear-gradient(135deg,#a78bfa,#22d3ee,#34d399);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:8px;}
+.game-sub{color:var(--muted);font-size:1.05rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;margin-bottom:28px;}
+
+/* CHROMO SQUAD PREVIEW on title */
+.squad-preview{display:flex;gap:12px;justify-content:center;margin-bottom:32px;}
+.sq-mini{width:80px;height:80px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:3px solid rgba(255,255,255,.25);animation:sqBounce 2s ease-in-out infinite;box-shadow:0 4px 20px rgba(0,0,0,.4);}
+.sq-mini svg{width:56px;height:56px;}
+@keyframes sqBounce{0%,100%{transform:translateY(0);}50%{transform:translateY(-6px);}}
+.sq-mini:nth-child(1){animation-delay:0s;background:radial-gradient(circle at 38% 32%,#3bd 55%,#0a4060 100%);}
+.sq-mini:nth-child(2){animation-delay:.2s;background:radial-gradient(circle at 38% 32%,#e44 55%,#600 100%);}
+.sq-mini:nth-child(3){animation-delay:.4s;background:radial-gradient(circle at 38% 32%,#4c8 55%,#0a3020 100%);}
+.sq-mini:nth-child(4){animation-delay:.6s;background:radial-gradient(circle at 38% 32%,#fc4 55%,#603000 100%);}
+.sq-mini:nth-child(5){animation-delay:.8s;background:radial-gradient(circle at 38% 32%,#f84 55%,#602000 100%);}
+
+/* LOBBY */
+#s-lobby{gap:16px;}
+.room-code-big{font-family:'Fredoka One',cursive;font-size:3.5rem;letter-spacing:.25em;color:var(--gold);background:rgba(245,158,11,.1);border:2px solid rgba(245,158,11,.3);border-radius:16px;padding:14px 24px;text-align:center;}
+.lp{display:flex;align-items:center;gap:12px;background:var(--surface);border-radius:14px;padding:12px 16px;border:2px solid var(--border);margin-bottom:8px;animation:sIn .3s ease;}
+@keyframes sIn{from{transform:translateX(-20px);opacity:0;}to{transform:none;opacity:1;}}
+.hbadge{margin-left:auto;font-size:.7rem;font-weight:800;background:var(--accent);color:#fff;padding:3px 10px;border-radius:20px;}
+
+/* CHAR PICKER */
+.char-picker{display:flex;gap:10px;flex-wrap:wrap;}
+.cp-btn{width:64px;height:64px;border-radius:50%;border:3px solid rgba(255,255,255,.15);cursor:pointer;transition:all .2s;display:flex;align-items:center;justify-content:center;background:transparent;}
+.cp-btn svg{width:44px;height:44px;}
+.cp-btn.sel{border-color:#fff;box-shadow:0 0 16px rgba(255,255,255,.4);transform:scale(1.12);}
+.cp-btn:hover{transform:scale(1.08);}
+.cp-btn.bg-blue{background:radial-gradient(circle at 38% 32%,#3bd 55%,#0a4060 100%);}
+.cp-btn.bg-red{background:radial-gradient(circle at 38% 32%,#e44 55%,#600 100%);}
+.cp-btn.bg-green{background:radial-gradient(circle at 38% 32%,#4c8 55%,#0a3020 100%);}
+.cp-btn.bg-yellow{background:radial-gradient(circle at 38% 32%,#fc4 55%,#603000 100%);}
+.cp-btn.bg-orange{background:radial-gradient(circle at 38% 32%,#f84 55%,#602000 100%);}
+
+/* TOPBAR */
+.topbar{width:100%;background:var(--surface);border-bottom:2px solid var(--border);padding:10px 16px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:200;gap:10px;}
+.tbadge{display:flex;align-items:center;gap:8px;background:var(--card);border-radius:50px;padding:5px 14px 5px 5px;font-weight:800;font-size:.85rem;border:2px solid var(--border);flex:1;justify-content:center;}
+.tbadge-avatar{width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.tbadge-avatar svg{width:22px;height:22px;}
+
+/* BOARD */
+.bwrap{width:100%;max-width:860px;margin:0 auto;padding:12px 12px 0;overflow-x:auto;}
+.board{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;min-width:340px;}
+.cell{aspect-ratio:1;border-radius:12px;background:var(--card);border:2px solid var(--border);display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;overflow:hidden;min-height:60px;transition:transform .2s,box-shadow .2s;}
+.cn{position:absolute;top:2px;left:4px;font-size:.52rem;color:rgba(255,255,255,.5);font-weight:800;}
+.ci{font-size:clamp(1.1rem,3.2vw,1.7rem);line-height:1;filter:drop-shadow(0 1px 3px rgba(0,0,0,.4));}
+.cl{font-size:.48rem;color:rgba(255,255,255,.8);font-weight:800;text-align:center;letter-spacing:.03em;text-transform:uppercase;margin-top:1px;}
+.cpw{display:flex;flex-wrap:wrap;gap:0px;justify-content:center;align-items:flex-end;padding:1px;}
+
+/* Pawn SVG on board */
+.board-pawn{display:block;}
+.board-pawn svg{width:18px;height:22px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5));}
+
+.cell.t-start{background:linear-gradient(135deg,#064e3b,#065f46,#047857);border-color:#10b981;border-width:2.5px;box-shadow:inset 0 1px 0 rgba(255,255,255,.15);}
+.cell.t-finish{background:linear-gradient(135deg,#78350f,#92400e,#b45309);border-color:#f59e0b;border-width:2.5px;box-shadow:0 0 12px rgba(245,158,11,.3);}
+.cell.t-question{background:linear-gradient(135deg,#1e1b4b,#2d2a6e,#3730a3);border-color:#6366f1;border-width:2px;}
+.cell.t-obstacle{background:linear-gradient(135deg,#3b0a0a,#560d0d,#7f1d1d);border-color:#ef4444;border-width:2px;}
+.cell.t-bonus{background:linear-gradient(135deg,#022c22,#064e3b,#065f46);border-color:#34d399;border-width:2px;box-shadow:inset 0 1px 0 rgba(255,255,255,.1);}
+.cell.t-normal{background:linear-gradient(135deg,#1a1a3e,#22224a);}
+.cell.hl{box-shadow:0 0 0 3px var(--gold),0 0 20px rgba(245,158,11,.6);transform:scale(1.08);z-index:2;}
+
+.leg{display:flex;gap:10px;flex-wrap:wrap;padding:6px 12px;max-width:860px;margin:0 auto;width:100%;}
+.li{display:flex;align-items:center;gap:4px;font-size:.7rem;color:var(--muted);}
+.ld{width:10px;height:10px;border-radius:3px;}
+
+/* DICE */
+.drow{max-width:860px;margin:0 auto;width:100%;padding:8px 12px;display:flex;align-items:center;gap:14px;}
+.dice{width:68px;height:68px;background:#fff;border-radius:14px;display:flex;align-items:center;justify-content:center;font-size:2.1rem;cursor:pointer;flex-shrink:0;box-shadow:0 6px 24px rgba(0,0,0,.4);transition:transform .2s;user-select:none;}
+.dice:hover:not(.off){transform:scale(1.1) rotate(6deg);}
+.dice.off{opacity:.4;cursor:not-allowed;}
+.dice.rolling{animation:roll .5s ease;}
+@keyframes roll{0%{transform:rotate(0) scale(1);}25%{transform:rotate(90deg) scale(1.2);}50%{transform:rotate(180deg) scale(.9);}75%{transform:rotate(270deg) scale(1.1);}100%{transform:rotate(360deg) scale(1);}}
+.dinfo{flex:1;}
+.dm{font-weight:800;font-size:1rem;}
+.ds{color:var(--muted);font-size:.8rem;margin-top:2px;}
+
+/* PLAYER CARDS with big SVG figure */
+.pcards{max-width:860px;margin:0 auto;width:100%;padding:6px 12px 16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;}
+.pc{background:var(--card);border-radius:16px;padding:12px;border:2px solid var(--border);transition:all .25s;display:flex;flex-direction:column;align-items:center;gap:6px;}
+.pc.myturn{border-color:var(--accent);box-shadow:0 0 18px rgba(109,40,217,.4);transform:translateY(-2px);}
+.pc-fig{width:60px;height:72px;border-radius:50%;display:flex;align-items:center;justify-content:center;}
+.pc-fig svg{width:46px;height:56px;}
+.pc-name{font-weight:800;font-size:.82rem;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:100%;}
+.pc-pos{font-size:.7rem;color:var(--muted);}
+.pc-score{font-family:'Fredoka One',cursive;font-size:1.1rem;color:var(--gold);}
+.pc-me{font-size:.62rem;color:var(--cyan);font-weight:800;}
+
+/* MODAL */
+.overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.88);z-index:500;align-items:center;justify-content:center;padding:16px;}
+.overlay.open{display:flex;}
+.modal{background:var(--card);border-radius:24px;padding:24px;max-width:520px;width:100%;border:2px solid var(--border);animation:mIn .28s cubic-bezier(.34,1.56,.64,1);max-height:92vh;overflow-y:auto;}
+@keyframes mIn{from{transform:scale(.82) translateY(28px);opacity:0;}to{transform:none;opacity:1;}}
+.mbadge{display:inline-block;font-size:.75rem;font-weight:800;letter-spacing:.14em;text-transform:uppercase;margin-bottom:10px;padding:4px 12px;border-radius:20px;}
+.mb-q{background:rgba(79,70,229,.25);color:#a5b4fc;}
+.mb-o{background:rgba(220,38,38,.25);color:#fca5a5;}
+.mb-b{background:rgba(5,150,105,.25);color:#6ee7b7;}
+.modal h3{font-size:1.2rem;line-height:1.35;margin-bottom:16px;}
+.alist{display:flex;flex-direction:column;gap:8px;}
+.abtn{background:var(--surface);border:2px solid var(--border);border-radius:12px;padding:12px 15px;color:var(--text);font-family:'Nunito',sans-serif;font-size:.9rem;font-weight:700;cursor:pointer;transition:all .18s;text-align:left;}
+.abtn:hover:not(:disabled){background:rgba(109,40,217,.2);border-color:var(--accent);}
+.abtn:disabled{cursor:default;}
+.abtn.correct{background:rgba(5,150,105,.2)!important;border-color:#10b981!important;color:#6ee7b7!important;}
+.abtn.wrong{background:rgba(220,38,38,.2)!important;border-color:#ef4444!important;color:#fca5a5!important;}
+.rbox{margin-top:12px;padding:14px;border-radius:14px;text-align:center;font-family:'Fredoka One',cursive;font-size:1.15rem;}
+.rbox.win{background:rgba(5,150,105,.18);border:2px solid #10b981;color:#34d399;}
+.rbox.lose{background:rgba(220,38,38,.18);border:2px solid #ef4444;color:#fca5a5;}
+.rbox.wait{background:rgba(109,40,217,.18);border:2px solid var(--accent);color:#a78bfa;}
+.explain{margin-top:10px;padding:12px;background:rgba(255,255,255,.04);border-radius:10px;font-size:.85rem;color:var(--muted);line-height:1.55;}
+.wb{width:100%;margin-top:14px;padding:15px;background:linear-gradient(135deg,#6d28d9,#4f46e5);color:#fff;border:none;border-radius:16px;font-family:'Fredoka One',cursive;font-size:1.2rem;cursor:pointer;box-shadow:0 0 20px rgba(109,40,217,.4);}
+.wb:hover{transform:translateY(-2px);}
+
+/* WIN */
+#s-win{text-align:center;gap:16px;}
+.trophy{font-size:5rem;animation:tIn .7s cubic-bezier(.34,1.56,.64,1);}
+@keyframes tIn{from{transform:scale(0) rotate(-20deg);opacity:0;}to{transform:none;opacity:1;}}
+.wn{font-size:clamp(2rem,7vw,3.5rem);background:linear-gradient(135deg,#f59e0b,#ef4444,#a855f7);-webkit-background-clip:text;-webkit-text-fill-color:transparent;}
+.sr{display:flex;align-items:center;gap:10px;background:var(--card);padding:10px 14px;border-radius:14px;border:2px solid var(--border);margin-bottom:8px;}
+
+/* MISC */
+#ws{display:none;position:fixed;inset:0;z-index:900;background:rgba(0,0,0,.75);align-items:center;justify-content:center;flex-direction:column;gap:16px;}
+#ws.show{display:flex;}
+.spinner{width:50px;height:50px;border:4px solid rgba(255,255,255,.1);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;}
+@keyframes spin{to{transform:rotate(360deg);}}
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(80px);background:var(--card);border:2px solid var(--border);border-radius:50px;padding:12px 24px;font-weight:700;font-size:.9rem;z-index:1000;transition:transform .3s;white-space:nowrap;}
+.toast.show{transform:translateX(-50%) translateY(0);}
+#confetti{position:fixed;inset:0;pointer-events:none;z-index:800;}
+.room-tile{background:var(--surface);border:2px solid rgba(59,130,246,.3);border-radius:16px;padding:14px 16px;display:flex;align-items:center;gap:12px;}
+.room-code-sm{font-family:"Fredoka One",cursive;font-size:1.6rem;letter-spacing:.15em;color:var(--gold);min-width:90px;}
+.room-info{flex:1;}
+.room-players{font-size:.82rem;color:var(--muted);margin-top:2px;}
+.room-status{font-size:.75rem;font-weight:800;padding:2px 8px;border-radius:10px;}
+.rs-lobby{background:rgba(59,130,246,.2);color:#93c5fd;}
+.rs-playing{background:rgba(16,185,129,.2);color:#6ee7b7;}
+.rs-finished{background:rgba(245,158,11,.2);color:var(--gold);}
+@media(max-width:420px){.board{grid-template-columns:repeat(5,1fr);}.cell{min-height:52px;border-radius:9px;}}
+</style>
+</head>
+<body>
+<canvas id="confetti"></canvas>
+
+<!-- ═══ SVG DEFINITIONS (hidden, reused via use) ═══ -->
+<svg style="display:none" id="svg-defs">
+  <defs>
+    <!-- BLUE gradients/filters -->
+    <linearGradient id="gB" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#5de8ff"/><stop offset="100%" stop-color="#1a90b8"/></linearGradient>
+    <linearGradient id="gBd" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1a90b8"/><stop offset="100%" stop-color="#0a5070"/></linearGradient>
+    <filter id="sh"><feDropShadow dx="2" dy="4" stdDeviation="4" flood-color="#000" flood-opacity="0.35"/></filter>
+    <!-- RED -->
+    <linearGradient id="gR" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ff5555"/><stop offset="100%" stop-color="#991010"/></linearGradient>
+    <filter id="shR"><feDropShadow dx="2" dy="4" stdDeviation="4" flood-color="#000" flood-opacity="0.4"/></filter>
+    <!-- GREEN -->
+    <linearGradient id="gG" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#55dd88"/><stop offset="100%" stop-color="#147838"/></linearGradient>
+    <filter id="shG"><feDropShadow dx="2" dy="4" stdDeviation="4" flood-color="#000" flood-opacity="0.35"/></filter>
+    <!-- YELLOW -->
+    <linearGradient id="gY" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffdd44"/><stop offset="100%" stop-color="#c07000"/></linearGradient>
+    <filter id="shY"><feDropShadow dx="2" dy="4" stdDeviation="4" flood-color="#000" flood-opacity="0.35"/></filter>
+    <!-- ORANGE -->
+    <linearGradient id="gO" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ff9944"/><stop offset="100%" stop-color="#b03000"/></linearGradient>
+    <filter id="shO"><feDropShadow dx="2" dy="4" stdDeviation="4" flood-color="#000" flood-opacity="0.35"/></filter>
+  </defs>
+</svg>
+
+<!-- ═══ TITLE ═══ -->
+<div id="s-title" class="screen active">
+  <span class="logo">🧬</span>
+  <h1 class="game-title">GEN-QUEST</h1>
+  <p class="game-sub">Multiplayer Genetik Abenteuer</p>
+  <div class="squad-preview" id="squad-preview"></div>
+  <div style="display:flex;flex-direction:column;gap:14px;align-items:center;width:100%;max-width:360px;">
+
+    <!-- LEHRER -->
+    <div style="width:100%;background:linear-gradient(135deg,#1e3a5f,#2d5a8e);border:2px solid #3b82f6;border-radius:20px;padding:16px 20px;">
+      <div style="font-family:'Fredoka One',cursive;color:#93c5fd;font-size:.85rem;letter-spacing:.1em;text-transform:uppercase;margin-bottom:10px;">👩‍🏫 Ich bin Lehrerin / Lehrer</div>
+      <button class="btn btn-primary btn-block" onclick="goTeacher()" style="font-size:1.1rem;background:linear-gradient(135deg,#2563eb,#1d4ed8);">
+        ➕ Räume für Gruppen erstellen
+      </button>
+    </div>
+
+    <!-- SCHÜLER -->
+    <div style="width:100%;background:var(--card);border:2px solid var(--border);border-radius:20px;padding:16px 20px;">
+      <div style="font-family:'Fredoka One',cursive;color:var(--cyan);font-size:.85rem;letter-spacing:.1em;text-transform:uppercase;margin-bottom:10px;">🎒 Ich bin Schüler / Schülerin</div>
+      <button class="btn btn-cyan btn-block" onclick="goJoin()" style="font-size:1.1rem;">
+        🔗 Raum beitreten
+      </button>
+    </div>
+
+    <button class="btn btn-ghost" onclick="document.getElementById('rules-ov').classList.add('open')" style="font-size:.95rem;">📖 Spielregeln</button>
+  </div>
+</div>
+
+<!-- ═══ CREATE ═══ -->
+<div id="s-create" class="screen">
+  <h2 style="font-size:1.8rem;color:var(--cyan);margin-bottom:20px;" class="fredoka">🧬 Raum erstellen</h2>
+  <div class="card">
+    <p class="card-title">Dein Name</p>
+    <input class="input" id="cname" placeholder="Gib deinen Namen ein!" value="" maxlength="16" style="margin-bottom:14px;">
+    <p style="color:var(--muted);font-size:.88rem;font-weight:700;margin-bottom:10px;">Deine Chromosom-Figur:</p>
+    <div class="char-picker" id="cpick-c"></div>
+    <button class="btn btn-primary btn-block" onclick="doCreate()" style="margin-top:20px;">🚀 Raum erstellen</button>
+  </div>
+  <button class="btn btn-ghost" onclick="goScreen('title')" style="margin-top:12px;">← Zurück</button>
+</div>
+
+<!-- ═══ JOIN ═══ -->
+<div id="s-join" class="screen">
+  <h2 style="font-size:1.8rem;color:var(--cyan);margin-bottom:20px;" class="fredoka">🔗 Raum beitreten</h2>
+  <div class="card">
+    <p class="card-title">Raumcode</p>
+    <input class="input input-code" id="jcode" placeholder="z.B. RVD8Y" maxlength="6" oninput="this.value=this.value.toUpperCase();checkRoomName()" style="margin-bottom:8px;">
+    <div id="room-name-preview" style="min-height:28px;text-align:center;margin-bottom:10px;"></div>
+    <p style="color:var(--muted);font-size:.88rem;font-weight:700;margin-bottom:8px;">Dein Name:</p>
+    <input class="input" id="jname" placeholder="Gib deinen Namen ein!" maxlength="16" style="margin-bottom:10px;">
+    <p style="color:var(--muted);font-size:.88rem;font-weight:700;margin-bottom:10px;">Deine Figur:</p>
+    <div class="char-picker" id="cpick-j"></div>
+    <button class="btn btn-cyan btn-block" onclick="doJoin()" style="margin-top:20px;">🎮 Beitreten</button>
+  </div>
+  <button class="btn btn-ghost" onclick="goScreen('title')" style="margin-top:12px;">← Zurück</button>
+</div>
+
+<!-- ═══ LOBBY ═══ -->
+<div id="s-lobby" class="screen" style="gap:16px;">
+  <h2 class="fredoka" style="font-size:1.8rem;color:var(--cyan);">🧬 Warteraum</h2>
+  <p style="color:var(--muted);">Teile den Code mit deinen Mitspielern!</p>
+  <div class="card" style="margin-bottom:0;">
+    <div id="lobby-group-banner" style="width:100%;border-radius:16px;padding:12px;text-align:center;margin-bottom:8px;display:none;">
+    <div id="lobby-group-emoji" style="font-size:2rem;"></div>
+    <div id="lobby-group-name" style="font-family:'Fredoka One',cursive;font-size:1.4rem;color:#fff;"></div>
+  </div>
+    <p style="color:var(--muted);font-size:.85rem;font-weight:800;text-align:center;margin-bottom:8px;">RAUMCODE</p>
+    <div class="room-code-big" id="lobby-code">...</div>
+  </div>
+  <div class="card">
+    <p class="card-title">Spieler im Raum</p>
+    <div id="lobby-list"></div>
+    <p id="lobby-status" style="color:var(--muted);font-size:.85rem;text-align:center;margin-top:10px;"></p>
+    <div id="lobby-start" style="margin-top:14px;display:none;">
+      <button class="btn btn-primary btn-block" onclick="doStart()">🚀 Spiel starten!</button>
+    </div>
+  </div>
+  <button class="btn btn-ghost" onclick="doLeave()">🚪 Verlassen</button>
+</div>
+
+<!-- ═══ TEACHER ═══ -->
+<div id="s-teacher" class="screen">
+  <h2 class="fredoka" style="font-size:1.8rem;color:#93c5fd;margin-bottom:6px;">👩‍🏫 Lehrer-Modus</h2>
+  <p style="color:var(--muted);margin-bottom:20px;text-align:center;max-width:400px;">Erstelle Räume für deine Gruppen.<br>Du bist nur Beobachter – kein Mitspieler!</p>
+  <div class="card" style="max-width:480px;">
+    <p class="card-title">Gruppenräume erstellen</p>
+    <p style="color:var(--muted);font-size:.85rem;margin-bottom:14px;">Jede Gruppe bekommt automatisch einen Chromosom-Namen!</p>
+    <button class="btn btn-primary btn-block" onclick="doCreateTeacher()" style="font-size:1.1rem;margin-bottom:16px;">
+      ➕ Neue Gruppe hinzufügen
+    </button>
+    <div id="teacher-rooms" style="display:flex;flex-direction:column;gap:10px;"></div>
+  </div>
+  <button class="btn btn-ghost" onclick="goScreen('title')" style="margin-top:12px;">← Zurück</button>
+</div>
+
+<!-- ═══ GAME ═══ -->
+<div id="s-game" class="screen">
+  <div class="topbar">
+    <span class="fredoka" style="color:var(--cyan);font-size:1rem;flex-shrink:0;" id="game-group-label">🧬 GEN</span>
+    <div class="tbadge">
+      <div class="tbadge-avatar" id="t-avatar"></div>
+      <span id="tname" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">–</span>
+      <span style="color:var(--muted);font-size:.75rem;flex-shrink:0;">ist dran</span>
+    </div>
+    <button id="mute-btn" class="btn btn-ghost" style="padding:6px 12px;font-size:1rem;flex-shrink:0;" onclick="toggleMute()" title="Ton an/aus">🔊</button>
+    <button class="btn btn-ghost" style="padding:6px 12px;font-size:.8rem;flex-shrink:0;" onclick="doLeave()">✕</button>
+  </div>
+  <div class="leg">
+    <div class="li"><div class="ld" style="background:#10b981;"></div>Start/Ziel</div>
+    <div class="li"><div class="ld" style="background:#4f46e5;"></div>Frage</div>
+    <div class="li"><div class="ld" style="background:#ef4444;"></div>Hindernis</div>
+    <div class="li"><div class="ld" style="background:#34d399;"></div>Bonus</div>
+  </div>
+  <div class="bwrap"><div class="board" id="board"></div></div>
+  <div class="drow">
+    <div class="dice off" id="dice" onclick="diceClick()">🎲</div>
+    <div class="dinfo"><div class="dm" id="dm">Warte...</div><div class="ds" id="ds"></div></div>
+  </div>
+  <div class="pcards" id="pcards"></div>
+</div>
+
+<!-- ═══ WIN ═══ -->
+<div id="s-win" class="screen">
+  <div class="trophy">🏆</div>
+  <div class="wn fredoka" id="win-name"></div>
+  <p style="color:var(--muted);font-size:1.1rem;margin-bottom:8px;">hat GEN-QUEST gewonnen!</p>
+  <div id="win-fig" style="margin:8px 0;"></div>
+  <div id="win-scores" style="width:100%;max-width:420px;margin:8px 0;"></div>
+  <button class="btn btn-primary" onclick="doLeave()">🔄 Neues Spiel</button>
+</div>
+
+<!-- ═══ QUESTION MODAL ═══ -->
+<div class="overlay" id="q-ov">
+  <div class="modal">
+    <div class="mbadge" id="q-badge"></div>
+    <h3 id="q-text"></h3>
+    <div class="alist" id="q-list"></div>
+    <div id="q-result"></div>
+    <div class="explain" id="q-explain" style="display:none;"></div>
+    <button class="wb" id="weiter" style="display:none;" onclick="doWeiter()">Weiter ▶</button>
+  </div>
+</div>
+
+<!-- ═══ RULES ═══ -->
+<div class="overlay" id="rules-ov">
+  <div class="modal">
+    <h3 class="fredoka" style="color:var(--cyan);margin-bottom:16px;">📖 Spielregeln</h3>
+    <div style="color:var(--muted);line-height:1.75;font-size:.9rem;">
+      <p>🎯 <strong style="color:var(--text)">Ziel:</strong> Als Erstes Feld 28 (🏆) erreichen.</p><br>
+      <p>🎲 <strong style="color:var(--text)">Würfeln:</strong> Nur der aktive Spieler würfelt. Alle sehen das Brett live.</p><br>
+      <p>❓ <strong style="color:var(--text)">Frage:</strong> Richtig → +1 Punkt.</p><br>
+      <p>🚧 <strong style="color:var(--text)">Hindernis:</strong> Falsch → 2 Felder zurück!</p><br>
+      <p>⭐ <strong style="color:var(--text)">Bonus:</strong> Richtig → +2 Punkte + Extrawurf!</p>
+    </div>
+    <button class="btn btn-primary btn-block" style="margin-top:20px;" onclick="document.getElementById('rules-ov').classList.remove('open')">Alles klar! 👍</button>
+  </div>
+</div>
+
+<div id="ws"><div class="spinner"></div><p id="wm" style="color:var(--muted);font-weight:700;">Verbinde...</p></div>
+<div class="toast" id="toast"></div>
+
+<script>
+// ══════════════════════════
+// FIREBASE CONFIG
+// ══════════════════════════
+const FBCFG={apiKey:"AIzaSyADn0sbyZfzGNZpCAaNtnafEW5fo1z3RSs",authDomain:"genetikspiel-grundlagen.firebaseapp.com",databaseURL:"https://genetikspiel-grundlagen-default-rtdb.europe-west1.firebasedatabase.app",projectId:"genetikspiel-grundlagen",storageBucket:"genetikspiel-grundlagen.firebasestorage.app",messagingSenderId:"127621031392",appId:"1:127621031392:web:4b0b65b56be65679dd3785"};
+
+// ══════════════════════════
+// CHROMOSOME CHARACTERS
+// ══════════════════════════
+const CHARS = [
+  {id:"blue",name:"CHROMO-BLUE",bg:"radial-gradient(circle at 35% 30%, #29b6d8cc 0%, #29b6d844 60%, #111 100%)",color:"#29b6d8",
+   svg:`<svg viewBox="0 0 120 140" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="gB1" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#7ee8ff"/><stop offset="50%" stop-color="#29b6d8"/><stop offset="100%" stop-color="#0d6e8a"/></linearGradient></defs> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#29b6d8" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#7ee8ff" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M10 16 C14 14 20 13 24 14" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M8 24 C13 22 20 21 26 22" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M9 32 C15 30 23 30 29 31" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M13 40 C19 38 27 38 33 40" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M20 48 C26 46 34 46 40 48" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#29b6d8" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#7ee8ff" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M110 16 C106 14 100 13 96 14" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M112 24 C107 22 100 21 94 22" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M111 32 C105 30 97 30 91 31" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#29b6d8" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#7ee8ff" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M52 78 C46 80 40 84 36 87" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M42 87 C36 90 30 94 26 98" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M30 98 C24 103 18 108 14 113" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M18 111 C13 117 9 123 9 128" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#29b6d8" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#7ee8ff" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M68 78 C74 80 80 84 84 87" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M78 87 C84 90 90 94 94 98" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <ellipse cx="60" cy="70" rx="18" ry="16" fill="#000"/><ellipse cx="60" cy="70" rx="15" ry="13" fill="#29b6d8"/><ellipse cx="60" cy="70" rx="9" ry="7" fill="#7ee8ff" opacity="0.5"/> <path d="M46 65 Q60 62 74 65" stroke="#000" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M45 70 Q60 67 75 70" stroke="#000" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M46 75 Q60 72 74 75" stroke="#000" stroke-width="2" fill="none" stroke-linecap="round"/> <circle cx="53" cy="67" r="6" fill="white"/><circle cx="67" cy="67" r="6" fill="white"/> <circle cx="54" cy="68" r="3.8" fill="#1060a0"/><circle cx="68" cy="68" r="3.8" fill="#1060a0"/> <circle cx="54.5" cy="67" r="1.8" fill="#000e20"/><circle cx="68.5" cy="67" r="1.8" fill="#000e20"/> <circle cx="53" cy="65.5" r="1.1" fill="white"/><circle cx="67" cy="65.5" r="1.1" fill="white"/> <path d="M48 74 Q60 82 72 74" stroke="#1060a0" stroke-width="2" fill="none" stroke-linecap="round"/> </svg>`},
+  {id:"red",name:"RAGE-X",bg:"radial-gradient(circle at 35% 30%, #dd2222cc 0%, #dd222244 60%, #111 100%)",color:"#dd2222",
+   svg:`<svg viewBox="0 0 120 140" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="gR1" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ff8888"/><stop offset="50%" stop-color="#dd2222"/><stop offset="100%" stop-color="#880000"/></linearGradient></defs> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#dd2222" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#ff8888" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M10 16 C14 14 20 13 24 14" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M8 24 C13 22 20 21 26 22" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M9 32 C15 30 23 30 29 31" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M13 40 C19 38 27 38 33 40" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#dd2222" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#ff8888" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M110 16 C106 14 100 13 96 14" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M112 24 C107 22 100 21 94 22" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#dd2222" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#ff8888" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M52 78 C46 80 40 84 36 87" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M42 87 C36 90 30 94 26 98" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M30 98 C24 103 18 108 14 113" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#dd2222" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#ff8888" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <ellipse cx="60" cy="70" rx="18" ry="16" fill="#000"/><ellipse cx="60" cy="70" rx="15" ry="13" fill="#dd2222"/><ellipse cx="60" cy="70" rx="9" ry="7" fill="#ff8888" opacity="0.5"/> <path d="M46 65 Q60 62 74 65" stroke="#000" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M45 70 Q60 67 75 70" stroke="#000" stroke-width="2" fill="none" stroke-linecap="round"/> <path d="M48 60 L57 64" stroke="#300" stroke-width="3.5" stroke-linecap="round"/> <path d="M72 64 L63 60" stroke="#300" stroke-width="3.5" stroke-linecap="round"/> <circle cx="53" cy="67" r="6" fill="white"/><circle cx="67" cy="67" r="6" fill="white"/> <circle cx="54" cy="68" r="3.8" fill="#880000"/><circle cx="68" cy="68" r="3.8" fill="#880000"/> <circle cx="54.5" cy="67" r="1.8" fill="#100"/><circle cx="68.5" cy="67" r="1.8" fill="#100"/> <path d="M47 76 Q60 70 73 76" stroke="#300" stroke-width="2.5" fill="none" stroke-linecap="round"/> <path d="M50 76 L53 80 L57 75 L61 80 L65 75 L68 80 L71 76" stroke="white" stroke-width="1.5" fill="none" stroke-linecap="round"/> </svg>`},
+  {id:"green",name:"LAUGH-KID",bg:"radial-gradient(circle at 35% 30%, #22bb55cc 0%, #22bb5544 60%, #111 100%)",color:"#22bb55",
+   svg:`<svg viewBox="0 0 120 140" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="gG1" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#88ffaa"/><stop offset="50%" stop-color="#22bb55"/><stop offset="100%" stop-color="#0a5520"/></linearGradient></defs> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#22bb55" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#88ffaa" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M10 16 C14 14 20 13 24 14" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M8 24 C13 22 20 21 26 22" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M9 32 C15 30 23 30 29 31" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M13 40 C19 38 27 38 33 40" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#22bb55" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#88ffaa" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M110 16 C106 14 100 13 96 14" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M112 24 C107 22 100 21 94 22" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#22bb55" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#88ffaa" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M52 78 C46 80 40 84 36 87" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M42 87 C36 90 30 94 26 98" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#22bb55" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#88ffaa" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <ellipse cx="60" cy="70" rx="18" ry="16" fill="#000"/><ellipse cx="60" cy="70" rx="15" ry="13" fill="#22bb55"/><ellipse cx="60" cy="70" rx="9" ry="7" fill="#88ffaa" opacity="0.5"/> <path d="M46 65 Q60 62 74 65" stroke="#000" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M45 70 Q60 67 75 70" stroke="#000" stroke-width="2" fill="none" stroke-linecap="round"/> <path d="M48 63 Q53 60 58 63" stroke="#0a3015" stroke-width="3" fill="none" stroke-linecap="round"/> <path d="M62 63 Q67 60 72 63" stroke="#0a3015" stroke-width="3" fill="none" stroke-linecap="round"/> <ellipse cx="50" cy="71" rx="5.5" ry="4" fill="#44ff88" opacity="0.3"/> <ellipse cx="70" cy="71" rx="5.5" ry="4" fill="#44ff88" opacity="0.3"/> <path d="M47 74 Q60 85 73 74" fill="#0a3015"/> <path d="M50 74 Q60 83 70 74" fill="#050e08"/> <rect x="53" y="74" width="7" height="7" rx="1.5" fill="white"/> <rect x="61" y="74" width="7" height="7" rx="1.5" fill="white"/> </svg>`},
+  {id:"yellow",name:"QUERY-GEN",bg:"radial-gradient(circle at 35% 30%, #ddaa00cc 0%, #ddaa0044 60%, #111 100%)",color:"#ddaa00",
+   svg:`<svg viewBox="0 0 120 140" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="gY1" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffee66"/><stop offset="50%" stop-color="#ddaa00"/><stop offset="100%" stop-color="#885500"/></linearGradient></defs> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#ddaa00" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#ffee66" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M10 16 C14 14 20 13 24 14" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M8 24 C13 22 20 21 26 22" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M9 32 C15 30 23 30 29 31" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M13 40 C19 38 27 38 33 40" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#ddaa00" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#ffee66" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M110 16 C106 14 100 13 96 14" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M112 24 C107 22 100 21 94 22" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#ddaa00" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#ffee66" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M52 78 C46 80 40 84 36 87" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#ddaa00" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#ffee66" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <ellipse cx="60" cy="70" rx="18" ry="16" fill="#000"/><ellipse cx="60" cy="70" rx="15" ry="13" fill="#ddaa00"/><ellipse cx="60" cy="70" rx="9" ry="7" fill="#ffee66" opacity="0.5"/> <path d="M46 65 Q60 62 74 65" stroke="#000" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M45 70 Q60 67 75 70" stroke="#000" stroke-width="2" fill="none" stroke-linecap="round"/> <path d="M47 61 Q52 58 57 62" stroke="#553000" stroke-width="2.8" fill="none" stroke-linecap="round"/> <path d="M63 62 Q69 59 74 62" stroke="#553000" stroke-width="2.8" fill="none" stroke-linecap="round"/> <circle cx="53" cy="68" r="7" fill="white"/><circle cx="67" cy="67" r="5.5" fill="white"/> <circle cx="54" cy="69" r="4.5" fill="#885500"/><circle cx="68" cy="68" r="3.5" fill="#885500"/> <circle cx="54.5" cy="68" r="2" fill="#1a0800"/><circle cx="68.5" cy="67.5" r="1.8" fill="#1a0800"/> <path d="M48 75 Q58 82 73 77" stroke="#553000" stroke-width="2" fill="none" stroke-linecap="round"/> </svg>`},
+  {id:"orange",name:"CHILL-ZONE",bg:"radial-gradient(circle at 35% 30%, #ee6600cc 0%, #ee660044 60%, #111 100%)",color:"#ee6600",
+   svg:`<svg viewBox="0 0 120 140" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="gO1" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffbb66"/><stop offset="50%" stop-color="#ee6600"/><stop offset="100%" stop-color="#882200"/></linearGradient></defs> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#ee6600" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M18 8 C12 6 6 10 5 16 C4 24 10 34 20 44 C28 51 38 57 48 62 C52 64 57 66 60 67" stroke="#ffbb66" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M10 16 C14 14 20 13 24 14" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M8 24 C13 22 20 21 26 22" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M9 32 C15 30 23 30 29 31" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#ee6600" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M102 8 C108 6 114 10 115 16 C116 24 110 34 100 44 C92 51 82 57 72 62 C68 64 63 66 60 67" stroke="#ffbb66" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M110 16 C106 14 100 13 96 14" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/><path d="M112 24 C107 22 100 21 94 22" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#ee6600" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M60 73 C57 75 52 77 46 80 C36 86 24 94 16 103 C8 113 5 124 8 131 C11 136 20 138 28 134" stroke="#ffbb66" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <path d="M52 78 C46 80 40 84 36 87" stroke="#000" stroke-width="2.5" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#000" stroke-width="20" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#ee6600" stroke-width="16" stroke-linecap="round" fill="none"/> <path d="M60 73 C63 75 68 77 74 80 C84 86 96 94 104 103 C112 113 115 124 112 131 C109 136 100 138 92 134" stroke="#ffbb66" stroke-width="8" stroke-linecap="round" fill="none" opacity="0.4"/> <ellipse cx="60" cy="70" rx="18" ry="16" fill="#000"/><ellipse cx="60" cy="70" rx="15" ry="13" fill="#ee6600"/><ellipse cx="60" cy="70" rx="9" ry="7" fill="#ffbb66" opacity="0.5"/> <path d="M46 65 Q60 62 74 65" stroke="#000" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M45 70 Q60 67 75 70" stroke="#000" stroke-width="2" fill="none" stroke-linecap="round"/> <circle cx="53" cy="67" r="6" fill="white"/><circle cx="67" cy="67" r="6" fill="white"/> <path d="M47 67 Q53 61 59 67" fill="#ee6600"/> <path d="M61 67 Q67 61 73 67" fill="#ee6600"/> <circle cx="53" cy="70" r="4" fill="#882200"/><circle cx="67" cy="70" r="4" fill="#882200"/> <circle cx="53.5" cy="69.5" r="2" fill="#0a0300"/><circle cx="67.5" cy="69.5" r="2" fill="#0a0300"/> <path d="M48 76 Q60 83 72 76" stroke="#882200" stroke-width="2" fill="none" stroke-linecap="round"/> </svg>`},
+];
+
+// ══════════════════════════
+// BOARD & QUESTIONS
+// ══════════════════════════
+const BOARD=['start','question','normal','question','obstacle','question','normal','question','bonus','question','normal','obstacle','question','normal','question','bonus','question','normal','question','obstacle','question','normal','question','bonus','question','normal','question','finish'];
+const BI={start:'🏁',finish:'🏆',question:'❓',obstacle:'🚧',bonus:'⭐',normal:'⬡'};
+const BL={start:'Start',finish:'Ziel!',question:'Frage',obstacle:'Hindernis',bonus:'Bonus',normal:''};
+
+const QS=[
+{t:'question',q:'Was ist ein Chromosom?',a:['Strukturell organisierte Form der DNA, sichtbar bei Zellteilung','Ein Protein im Zellkern','Eine Art RNA','Ein Zellorganell'],c:0,e:'Ein Chromosom ist eine strukturell organisierte Form der DNA, die während der Zellteilung sichtbar wird.'},
+{t:'question',q:'Wie viele Chromosomen hat ein Mensch?',a:['23','46','48','92'],c:1,e:'Der Mensch hat 46 Chromosomen (23 Paare): 22 Autosomenpaare + 1 Gonosomenpaar.'},
+{t:'question',q:'Wofür steht DNA?',a:['Desoxyribonukleinsäure','Doppelte Nukleinsäure Anordnung','Direkte Nukleotid Aktivierung','Desoxyribose Nicht-Aminosäure'],c:0,e:'DNA = Desoxyribonukleinsäure – Träger der Erbinformation.'},
+{t:'question',q:'Was ist das Centromer?',a:['Schutzkappen an den Enden','Einschnürung die Schwesterchromatiden verbindet','Bereich der Genexpression','Äußere Hülle'],c:1,e:'Das Centromer verbindet Schwesterchromatiden und ist wichtig für die Zellteilung.'},
+{t:'question',q:'Wie heißen die Schutzkappen an den Chromosomenenden?',a:['Centromere','Chromatin','Telomere','Nucleosomen'],c:2,e:'Telomere schützen die Chromosomenenden vor Abbau.'},
+{t:'question',q:'Woraus besteht ein Nukleotid?',a:['Zucker + Phosphat + Base','Aminosäure + Phosphat + Wasser','Zucker + Protein + Base','Lipid + Phosphat + Base'],c:0,e:'Nukleotid = Zucker (Pentose) + Phosphatgruppe + Stickstoffbase.'},
+{t:'question',q:'Welche Basenpaare bilden sich in der DNA?',a:['Adenin–Uracil und Guanin–Cytosin','Adenin–Thymin und Guanin–Cytosin','Adenin–Guanin und Thymin–Cytosin','Alle frei kombinierbar'],c:1,e:'A paart mit T (2 Wasserstoffbrücken), G paart mit C (3 Wasserstoffbrücken).'},
+{t:'question',q:'Was ist Chromatin?',a:['Freigeliegte DNA ohne Proteine','DNA zusammen mit Histonproteinen','RNA im Zellkern','Äußere Kernhülle'],c:1,e:'Chromatin = DNA + Histonproteine – die Form der DNA im Zellkern.'},
+{t:'question',q:'Was ist ein Histon?',a:['Protein um das die DNA gewickelt ist','Eine Nukleinsäure','DNA-abbauendes Enzym','Der genetische Code'],c:0,e:'Histone sind Proteine um die die DNA gewickelt ist → Nukleosom (ca. 11 nm).'},
+{t:'question',q:'Wie verlaufen die DNA-Stränge zueinander?',a:['Parallel','Antiparallel','Senkrecht','Ohne Richtung'],c:1,e:"Antiparallel: ein Strang 5'→3', der andere 3'→5'."},
+{t:'question',q:'Was produziert der Nucleolus?',a:['Repliziert DNA','Baut Ribosomenuntereinheiten zusammen','Transportiert Proteine','Gewinnt Energie'],c:1,e:'Der Nucleolus synthetisiert rRNA und baut Ribosomenuntereinheiten zusammen.'},
+{t:'question',q:'Worin unterscheidet sich RNA von DNA?',a:['Ribose statt Desoxyribose und Uracil statt Thymin','RNA hat mehr Basen','RNA ist doppelsträngig','RNA hat kein Phosphat'],c:0,e:'RNA: Ribose, Uracil, meist einsträngig. DNA: Desoxyribose, Thymin, doppelsträngig.'},
+{t:'question',q:'Was macht die mRNA?',a:['Bringt Aminosäuren zum Ribosom','Schreibt DNA ab und verlässt Kern durch Kernporen','Bildet Ribosomenstruktur','Schützt DNA'],c:1,e:'mRNA = Transkriptionsprodukt der DNA, verlässt Kern durch Kernporen.'},
+{t:'question',q:'Was sind Autosomen?',a:['Geschlechtschromosomen','Körperchromosomen (nicht geschlechtsbestimmend)','Bakterienchromosomen','Kaputte Chromosomen'],c:1,e:'Autosomen = 22 Körperchromosomenpaare, nicht geschlechtsbestimmend.'},
+{t:'question',q:'Welche sind die Purinbasen der DNA?',a:['Thymin und Cytosin','Adenin und Guanin','Uracil und Adenin','Guanin und Thymin'],c:1,e:'Purine (Doppelring): Adenin und Guanin. Pyrimidine (Einfachring): Thymin und Cytosin.'},
+{t:'question',q:'Was ist tRNA?',a:['Boten-RNA','Transfer-RNA die Aminosäuren zum Ribosom bringt','Ribosomale RNA','DNA-Kopie'],c:1,e:'tRNA transportiert Aminosäuren zum Ribosom und erkennt mRNA-Codons über das Anticodon.'},
+{t:'question',q:'Nukleosid vs. Nukleotid?',a:['Nukleosid=Zucker+Base; Nukleotid=Zucker+Base+Phosphat','Nukleosid hat mehr Phosphat','Nukleotid=nur Basen','Kein Unterschied'],c:0,e:'Nukleosid = Zucker + Base. Nukleotid = Nukleosid + Phosphatgruppe.'},
+{t:'obstacle',q:'⚠️ HINDERNIS! Was besagt die Chargaff-Regel?',a:['A=T und G=C in jeder DNA','DNA ist immer gleich lang','Alle vier Basen gleich häufig','DNA repliziert sich vollständig'],c:0,e:'Chargaff: In jeder DNA gilt A=T und G=C – wegen komplementärer Basenpaarung.'},
+{t:'obstacle',q:'⚠️ HINDERNIS! Was bedeutet semikonservative Replikation?',a:['DNA wird komplett neu synthetisiert','Jeder Tochterstrang = 1 alter + 1 neuer Strang','Nur Hälfte der DNA wird kopiert','Nur im Cytoplasma möglich'],c:1,e:'Semikonservativ: jede Tochterzelle erhält einen alten Elternstrang + einen neuen Tochterstrang.'},
+{t:'obstacle',q:'⚠️ HINDERNIS! Was ist ein Anticodon?',a:['mRNA-Sequenz','tRNA-Triplett komplementär zum mRNA-Codon','Hemmstoff der Transkription','Nicht exprimiertes Gen'],c:1,e:'Anticodon = Triplett der tRNA, komplementär zum Codon der mRNA.'},
+{t:'obstacle',q:'⚠️ HINDERNIS! Was ist epigenetische Regulation?',a:['DNA-Sequenzveränderung','Genexpressionsänderung OHNE DNA-Sequenzänderung','Weitergabe erlernter Eigenschaften','Fehler bei der Meiose'],c:1,e:'Epigenetik = Regulation der Genexpression ohne Änderung der DNA-Sequenz.'},
+{t:'obstacle',q:'⚠️ HINDERNIS! Was passiert beim Crossing-over?',a:['Chromosomen wandern zu Polen','Homologe Chromosomen tauschen Abschnitte aus','DNA wird repliziert','Chromosomen kondensieren'],c:1,e:'Crossing-over: homologe Chromosomen tauschen Abschnitte → genetische Vielfalt.'},
+{t:'bonus',q:'⭐ BONUS! Welches Organell ist die Steuerzentrale der Zelle?',a:['Mitochondrium','Ribosom','Zellkern (Nucleus)','Golgi-Apparat'],c:2,e:'Der Zellkern ist die Steuerzentrale: trägt DNA und kontrolliert alle Zellfunktionen.'},
+{t:'bonus',q:'⭐ BONUS! Wie groß ist ein Nukleosom ungefähr?',a:['ca. 2 nm','ca. 11 nm','ca. 100 nm','ca. 1 µm'],c:1,e:'Nukleosom ≈ 11 nm Durchmesser (DNA um Histonoktamer gewickelt).'},
+{t:'bonus',q:'⭐ BONUS! Welche Bindung hält Basenpaare zusammen?',a:['Kovalente Bindungen','Ionenbindungen','Wasserstoffbrücken','Van-der-Waals-Kräfte'],c:2,e:'Wasserstoffbrücken: A–T = 2 Brücken, G–C = 3 Brücken.'},
+];
+
+// ══════════════════════════
+// STATE
+// ══════════════════════════
+let db,myId,myCharId=CHARS[0].id,roomCode,roomRef,isHost=false,gsnap=null;
+let usedQ={question:[],obstacle:[],bonus:[]};
+let boardBuilt=false,lastQkey='';
+
+// ══════════════════════════
+// INIT
+// ══════════════════════════
+(function(){
+  buildPickers();
+  buildSquadPreview();
+  try{firebase.initializeApp(FBCFG);db=firebase.database();}
+  catch(e){toast('Firebase Fehler: '+e.message,5000);}
+})();
+
+function getChar(id){return CHARS.find(c=>c.id===id)||CHARS[0];}
+
+// Track which chars are taken in current room
+function refreshPickerAvailability(takenIds){
+  ['c','j'].forEach(m=>{
+    const el=document.getElementById('cpick-'+m);
+    if(!el)return;
+    el.querySelectorAll('.cp-btn').forEach(btn=>{
+      const cid=btn.dataset.charid;
+      if(takenIds.includes(cid)&&cid!==myCharId){
+        btn.style.opacity='0.3';
+        btn.style.cursor='not-allowed';
+        btn.title='Bereits gewählt!';
+        btn.disabled=true;
+      }else{
+        btn.style.opacity='1';
+        btn.style.cursor='pointer';
+        btn.disabled=false;
+      }
+    });
+  });
+}
+
+function buildPickers(){
+  ['c','j'].forEach(m=>{
+    const el=document.getElementById('cpick-'+m);
+    CHARS.forEach((ch,i)=>{
+      const b=document.createElement('button');
+      b.className='cp-btn bg-'+ch.id+(i===0?' sel':'');
+      b.innerHTML=ch.svg;
+      b.title=ch.name;
+      b.dataset={'charid':ch.id};
+      b.onclick=()=>{
+        el.querySelectorAll('.cp-btn').forEach(x=>x.classList.remove('sel'));
+        b.classList.add('sel');
+        myCharId=ch.id;
+        if(m==='c')document.getElementById('cname').value=ch.name;
+        else document.getElementById('jname').value=ch.name;
+      };
+      el.appendChild(b);
+    });
+  });
+}
+
+function buildSquadPreview(){
+  const el=document.getElementById('squad-preview');
+  CHARS.forEach(ch=>{
+    const d=document.createElement('div');
+    d.className='sq-mini';
+    d.style.background=ch.bg;
+    d.innerHTML=ch.svg;
+    el.appendChild(d);
+  });
+}
+
+// ══════════════════════════
+// NAVIGATION
+// ══════════════════════════
+async function checkRoomName(){
+  const code = document.getElementById('jcode').value.trim().toUpperCase();
+  const el = document.getElementById('room-name-preview');
+  if(!el) return;
+  if(code.length < 5){ el.innerHTML=''; return; }
+  try{
+    const s = await db.ref('rooms/'+code).once('value');
+    if(!s.exists()){
+      el.innerHTML='<span style="color:#fca5a5;font-size:.85rem;font-weight:800;">❌ Raum nicht gefunden</span>';
+    } else {
+      const r = s.val();
+      const gName = r.groupName || '';
+      const pCount = Object.keys(r.players||{}).length;
+      const status = r.status;
+      if(status==='finished'){
+        el.innerHTML='<span style="color:#fca5a5;font-size:.85rem;font-weight:800;">❌ Spiel bereits beendet</span>';
+      } else if(status==='playing'){
+        el.innerHTML='<span style="color:#fca5a5;font-size:.85rem;font-weight:800;">❌ Spiel läuft bereits</span>';
+      } else {
+        const rEmoji = r.groupEmoji||'🧬';
+        const rColor = r.groupColor||'#29b6d8';
+        const rBg = r.groupBg||'linear-gradient(135deg,#0891b2,#0e7490)';
+        el.innerHTML=`<div style="background:${rBg};border-radius:14px;padding:10px 16px;display:inline-flex;align-items:center;gap:10px;box-shadow:0 0 20px ${rColor}44;">
+          <span style="font-size:1.8rem;">${rEmoji}</span>
+          <div style="text-align:left;">
+            <div style="font-family:'Fredoka One',cursive;color:#fff;font-size:1.1rem;">${gName||'Raum '+code}</div>
+            <div style="font-size:.75rem;color:rgba(255,255,255,.7);">${pCount} Spieler bereits drin</div>
+          </div>
+          <span style="font-size:.75rem;background:rgba(255,255,255,.25);color:#fff;padding:3px 8px;border-radius:8px;font-weight:800;">✓ Gefunden!</span>
+        </div>`;
+      }
+    }
+  } catch(e){ el.innerHTML=''; }
+}
+
+function goScreen(id){document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));document.getElementById('s-'+id).classList.add('active');}
+function goCreate(){goScreen('create');}
+function goJoin(){goScreen('join');}
+
+// ══════════════════════════
+// ROOM
+// ══════════════════════════
+// Chromosome team names with matching colors and emojis
+const ROOM_NAMES = [
+  { name:'Chromosom Blau',   emoji:'🔵', color:'#29b6d8', bg:'linear-gradient(135deg,#0891b2,#0e7490)' },
+  { name:'Chromosom Rot',    emoji:'🔴', color:'#ef4444', bg:'linear-gradient(135deg,#dc2626,#991b1b)' },
+  { name:'Chromosom Grün',   emoji:'🟢', color:'#22bb55', bg:'linear-gradient(135deg,#059669,#065f46)' },
+  { name:'Chromosom Gelb',   emoji:'🟡', color:'#ddaa00', bg:'linear-gradient(135deg,#d97706,#92400e)' },
+  { name:'Chromosom Orange', emoji:'🟠', color:'#ee6600', bg:'linear-gradient(135deg,#ea580c,#7c2d12)' },
+  { name:'Chromosom Lila',   emoji:'🟣', color:'#a855f7', bg:'linear-gradient(135deg,#7c3aed,#4c1d95)' },
+  { name:'Chromosom Pink',   emoji:'🩷', color:'#ec4899', bg:'linear-gradient(135deg,#db2777,#831843)' },
+  { name:'Chromosom Cyan',   emoji:'🩵', color:'#06b6d4', bg:'linear-gradient(135deg,#0891b2,#164e63)' },
+  { name:'Chromosom Weiß',   emoji:'⚪', color:'#e2e8f0', bg:'linear-gradient(135deg,#94a3b8,#475569)' },
+  { name:'Chromosom Gold',   emoji:'🌟', color:'#f59e0b', bg:'linear-gradient(135deg,#f59e0b,#b45309)' },
+];
+let usedRoomNames = [];
+
+function getNextRoomName(){
+  const available = ROOM_NAMES.filter((_,i) => !usedRoomNames.includes(i));
+  if(available.length === 0){ usedRoomNames = []; return ROOM_NAMES[0]; }
+  const idx = ROOM_NAMES.indexOf(available[0]);
+  usedRoomNames.push(idx);
+  return available[0];
+}
+
+function mkCode(){const c='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';let s='';for(let i=0;i<5;i++)s+=c[Math.floor(Math.random()*c.length)];return s;}
+
+async function doCreate(){
+  const name=document.getElementById('cname').value.trim()||getChar(myCharId).name;
+  myId='p_'+Date.now();isHost=true;roomCode=mkCode();
+  showW('Raum wird erstellt...');
+  try{
+    roomRef=db.ref('rooms/'+roomCode);
+    await roomRef.set({code:roomCode,host:myId,status:'lobby',players:{[myId]:{id:myId,name,charId:myCharId,pos:0,score:0,order:0}},game:null});
+    listenRoom();hideW();goScreen('lobby');
+  }catch(e){hideW();toast('Fehler: '+e.message);}
+}
+
+async function doJoin(){
+  const code=document.getElementById('jcode').value.trim().toUpperCase();
+  const name=document.getElementById('jname').value.trim()||getChar(myCharId).name;
+  if(!code){toast('Bitte Code eingeben!');return;}
+  myId='p_'+Date.now();isHost=false;roomCode=code;
+  showW('Trete bei...');
+  try{
+    roomRef=db.ref('rooms/'+code);
+    const s=await roomRef.once('value');
+    if(!s.exists()){hideW();toast('Raum nicht gefunden!');return;}
+    const r=s.val();
+    if(r.status!=='lobby'&&r.status!=='playing'){hideW();toast('Spiel beendet!');return;}
+    if(r.status==='playing'){hideW();toast('Spiel läuft bereits!');return;}
+    const cnt=Object.keys(r.players||{}).length;
+    if(cnt>=5){hideW();toast('Raum voll!');return;}
+    await roomRef.child('players/'+myId).set({id:myId,name,charId:myCharId,pos:0,score:0,order:cnt});
+    listenRoom();hideW();goScreen('lobby');
+  }catch(e){hideW();toast('Fehler: '+e.message);}
+}
+
+async function doLeave(){
+  if(roomRef&&myId){try{await roomRef.child('players/'+myId).remove();}catch(_){}}
+  if(roomRef)roomRef.off();
+  roomRef=null;roomCode=null;isHost=false;gsnap=null;boardBuilt=false;lastQkey='';
+  goScreen('title');
+}
+
+function listenRoom(){
+  roomRef.on('value',s=>{
+    if(!s.exists())return;
+    gsnap=s.val();
+    if(gsnap.status==='lobby')renderLobby();
+    else if(gsnap.status==='playing')renderGame();
+    else if(gsnap.status==='finished')renderWin();
+  });
+}
+
+// ══════════════════════════
+// LOBBY
+// ══════════════════════════
+function renderLobby(){
+  if(!document.getElementById('s-lobby').classList.contains('active'))goScreen('lobby');
+  document.getElementById('lobby-code').textContent=gsnap.code;
+  // Show group name if available
+  const gNameEl=document.getElementById('lobby-group-name');
+  const gBanner=document.getElementById('lobby-group-banner');
+  const gEmoji=document.getElementById('lobby-group-emoji');
+  if(gNameEl) gNameEl.textContent=gsnap.groupName||'';
+  if(gEmoji) gEmoji.textContent=gsnap.groupEmoji||'🧬';
+  if(gBanner){
+    gBanner.style.display=gsnap.groupName?'block':'none';
+    gBanner.style.background=gsnap.groupBg||'var(--card)';
+  }
+  const ps=Object.values(gsnap.players||{}).sort((a,b)=>a.order-b.order);
+  document.getElementById('lobby-list').innerHTML=ps.map(p=>{
+    const ch=getChar(p.charId);
+    return `<div class="lp">
+      <div style="width:40px;height:40px;border-radius:50%;background:${ch.bg};display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+        <svg viewBox="0 0 145 175" style="width:28px;height:34px;">${ch.svg.replace(/<svg[^>]*>/,'').replace('</svg>','')}</svg>
+      </div>
+      <span style="font-weight:800">${p.name}</span>
+      ${p.id===gsnap.host?'<span class="hbadge">Host 👑</span>':''}
+      ${p.id===myId?'<span style="margin-left:auto;font-size:.7rem;color:var(--cyan);font-weight:800">← Du</span>':''}
+    </div>`;
+  }).join('');
+  const n=ps.length;
+  document.getElementById('lobby-status').textContent=n<2?`Warte auf Mitspieler... (${n}/5, min. 2)`:`${n} Spieler bereit!`;
+  document.getElementById('lobby-start').style.display=(isHost&&n>=2)?'block':'none';
+  // Gray out taken characters in picker
+  const takenIds=ps.filter(p=>p.id!==myId).map(p=>p.charId);
+  refreshPickerAvailability(takenIds);
+}
+
+async function doStart(){
+  if(!isHost)return;
+  const ps=Object.values(gsnap.players||{}).sort((a,b)=>a.order-b.order);
+  await roomRef.update({status:'playing',game:{turnOrder:ps.map(p=>p.id),currentTurn:0,phase:'roll',question:null}});
+}
+
+// ══════════════════════════
+// GAME
+// ══════════════════════════
+function renderGame(){
+  if(!document.getElementById('s-game').classList.contains('active'))goScreen('game');
+  if(!boardBuilt){buildBoard();boardBuilt=true;}
+  const g=gsnap.game||{};const ps=gsnap.players||{};
+  const order=g.turnOrder||[];const curId=order[g.currentTurn]||'';
+  const curP=ps[curId]||{};const mine=curId===myId;
+  const curCh=getChar(curP.charId);
+
+  // topbar
+  document.getElementById('t-avatar').style.background=curCh.bg;
+  document.getElementById('t-avatar').innerHTML=`<svg viewBox="0 0 145 175" style="width:22px;height:27px;">${curCh.svg.replace(/<svg[^>]*>/,'').replace('</svg>','')}</svg>`;
+  document.getElementById('tname').textContent=curP.name||'';
+  const glabel=document.getElementById('game-group-label');
+  if(glabel){
+    const ge=gsnap.groupEmoji||'🧬';
+    const gn=gsnap.groupName||'GEN';
+    glabel.textContent=ge+' '+gn;
+    if(gsnap.groupColor) glabel.style.color=gsnap.groupColor;
+  }
+
+  updateBoard(ps);
+  renderCards(ps,order,g.currentTurn);
+
+  const dice=document.getElementById('dice');
+  if(mine&&g.phase==='roll'){
+    dice.classList.remove('off');
+    document.getElementById('dm').textContent='🎲 Würfeln!';
+    document.getElementById('ds').textContent='Du bist dran!';
+  }else{
+    dice.classList.add('off');
+    document.getElementById('dm').textContent=mine?'Beantworte die Frage...':`${curP.name||''} ist dran...`;
+    document.getElementById('ds').textContent=mine?'':'Warte auf deinen Zug.';
+  }
+
+  if(g.phase==='question'&&g.question)showQ(g.question,mine);
+  else if(g.phase==='roll'&&document.getElementById('q-ov').classList.contains('open')){
+    document.getElementById('q-ov').classList.remove('open');lastQkey='';
+  }
+}
+
+function buildBoard(){
+  const b=document.getElementById('board');b.innerHTML='';
+  // Rich cell backgrounds & bigger icons
+  const cellGlow={
+    start:'box-shadow:0 0 16px rgba(16,185,129,.5);',
+    finish:'box-shadow:0 0 20px rgba(245,158,11,.6),0 0 40px rgba(245,158,11,.2);',
+    question:'', obstacle:'', bonus:'box-shadow:0 0 10px rgba(52,211,153,.3);', normal:''
+  };
+  BOARD.forEach((t,i)=>{
+    const c=document.createElement('div');
+    c.className=`cell t-${t}`;c.id=`cell-${i}`;
+    if(cellGlow[t]) c.style.cssText=cellGlow[t];
+    c.innerHTML=`
+      <span class="cn">${i+1}</span>
+      <div class="ci">${BI[t]}</div>
+      <div class="cl">${BL[t]}</div>
+      <div class="cpw" id="pw-${i}"></div>`;
+    b.appendChild(c);
+  });
+}
+
+function updateBoard(ps){
+  document.querySelectorAll('[id^="pw-"]').forEach(e=>e.innerHTML='');
+  document.querySelectorAll('.cell.hl').forEach(e=>e.classList.remove('hl'));
+  Object.values(ps).forEach(p=>{
+    const pw=document.getElementById('pw-'+p.pos);
+    const ch=getChar(p.charId);
+    const isMe=p.id===myId;
+    const shortName=p.name.length>7?p.name.substring(0,7)+'…':p.name;
+    if(pw){
+      pw.innerHTML+=`<div style="display:inline-flex;flex-direction:column;align-items:center;gap:1px;margin:1px;" title="${p.name}">
+        <div style="font-size:6px;font-weight:900;color:#fff;background:${isMe?ch.color:'rgba(0,0,0,0.82)'};padding:1px 4px;border-radius:4px;white-space:nowrap;max-width:40px;overflow:hidden;text-overflow:ellipsis;border:1px solid ${ch.color};line-height:1.3;letter-spacing:.02em;">${shortName}</div>
+        <div style="width:${isMe?'28px':'22px'};height:${isMe?'33px':'26px'};border-radius:50%;background:${ch.bg};display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 2px 5px rgba(0,0,0,.8));${isMe?'box-shadow:0 0 8px '+ch.color+',0 0 16px '+ch.color+'55;':''}border:${isMe?'2.5px solid #fff':'1.5px solid '+ch.color};">
+          <svg viewBox="0 0 120 140" style="width:${isMe?'20px':'16px'};height:${isMe?'24px':'19px'};">${ch.svg.replace(/<svg[^>]*>/,'').replace('</svg>','')}</svg>
+        </div>
+      </div>`;
+    }
+    if(isMe)document.getElementById('cell-'+p.pos)?.classList.add('hl');
+  });
+}
+
+function renderCards(ps,order,ci){
+  document.getElementById('pcards').innerHTML=order.map((pid,i)=>{
+    const p=ps[pid]||{};const ch=getChar(p.charId);
+    return `<div class="pc ${i===ci?'myturn':''}">
+      <div class="pc-fig" style="background:${ch.bg};">
+        <svg viewBox="0 0 145 175">${ch.svg.replace(/<svg[^>]*>/,'').replace('</svg>','')}</svg>
+      </div>
+      <div class="pc-name">${p.name||''}</div>
+      <div class="pc-pos">Feld ${(p.pos||0)+1}/28</div>
+      <div class="pc-score">${p.score||0} ⭐</div>
+      ${pid===myId?'<div class="pc-me">← Du</div>':''}
+    </div>`;
+  }).join('');
+}
+
+// ══════════════════════════
+// DICE
+// ══════════════════════════
+function diceClick(){
+  const g=gsnap?.game;
+  if(!g||g.phase!=='roll')return;
+  if(g.turnOrder[g.currentTurn]!==myId)return;
+  const dice=document.getElementById('dice');
+  if(dice.classList.contains('off'))return;
+  dice.classList.add('rolling','off');
+  soundDice();
+  const faces=['⚀','⚁','⚂','⚃','⚄','⚅'];let n=0;
+  const t=setInterval(()=>{
+    dice.textContent=faces[Math.floor(Math.random()*6)];
+    if(++n>=9){clearInterval(t);dice.classList.remove('rolling');const r=Math.floor(Math.random()*6)+1;dice.textContent=faces[r-1];doMove(r);}
+  },80);
+}
+
+async function doMove(roll){
+  const g=gsnap.game;const pid=g.turnOrder[g.currentTurn];
+  const p=gsnap.players[pid];const npos=Math.min(p.pos+roll,BOARD.length-1);
+  soundMove();
+  document.getElementById('dm').textContent=`${p.name} würfelt ${roll}!`;
+  document.getElementById('ds').textContent=`Feld ${p.pos+1} → Feld ${npos+1}`;
+  await roomRef.child('players/'+pid+'/pos').set(npos);
+  if(npos===BOARD.length-1){await roomRef.update({status:'finished','game/phase':'finished'});return;}
+  const type=BOARD[npos];
+  if(type==='question'||type==='obstacle'||type==='bonus'){
+    const q=pickQ(type);
+    await roomRef.child('game').update({phase:'question',question:{...q,cellType:type,state:'open',chosenIdx:-1}});
+  }else await nextTurn();
+}
+
+function pickQ(type){
+  const pool=QS.filter(q=>q.t===type);
+  if(!usedQ[type])usedQ[type]=[];
+  let avail=pool.filter((_,i)=>!usedQ[type].includes(i));
+  if(!avail.length){usedQ[type]=[];avail=pool;}
+  const idx=Math.floor(Math.random()*avail.length);
+  const q=avail[idx];usedQ[type].push(pool.indexOf(q));
+  const ord=[0,1,2,3].sort(()=>Math.random()-.5);
+  return {q:q.q,a:ord.map(i=>q.a[i]),correct:ord.indexOf(q.c),e:q.e,type};
+}
+
+// ══════════════════════════
+// QUESTION
+// ══════════════════════════
+function showQ(qData,canAnswer){
+  const key=qData.state+'_'+qData.chosenIdx;
+  if(key===lastQkey&&document.getElementById('q-ov').classList.contains('open'))return;
+  lastQkey=key;
+  // Play sound based on question type
+  if(qData.type==='obstacle') soundObstacle();
+  else if(qData.type==='bonus') soundBonus();
+  else soundQuestion();
+  const badges={question:'mb-q',obstacle:'mb-o',bonus:'mb-b'};
+  const labels={question:'🧬 GENETIK-FRAGE',obstacle:'🚧 HINDERNIS-FRAGE',bonus:'⭐ BONUS-FRAGE'};
+  document.getElementById('q-badge').textContent=labels[qData.type]||'Frage';
+  document.getElementById('q-badge').className='mbadge '+(badges[qData.type]||'mb-q');
+  document.getElementById('q-text').textContent=qData.q;
+  const list=document.getElementById('q-list');list.innerHTML='';
+  qData.a.forEach((ans,i)=>{
+    const b=document.createElement('button');b.className='abtn';b.textContent=ans;
+    if(qData.state==='open'){
+      if(canAnswer)b.onclick=()=>submitQ(i,qData);
+      else{b.disabled=true;b.style.opacity='.6';}
+    }else{
+      b.disabled=true;
+      if(i===qData.correct)b.classList.add('correct');
+      else if(i===qData.chosenIdx&&i!==qData.correct)b.classList.add('wrong');
+    }
+    list.appendChild(b);
+  });
+  const res=document.getElementById('q-result');
+  const exp=document.getElementById('q-explain');
+  const wb=document.getElementById('weiter');
+  if(qData.state==='open'){
+    const curP=Object.values(gsnap?.players||{}).find(p=>p.id===gsnap?.game?.turnOrder[gsnap?.game?.currentTurn])||{};
+    res.innerHTML=canAnswer?'':`<div class="rbox wait">⏳ ${curP.name||''} antwortet...</div>`;
+    exp.style.display='none';wb.style.display='none';
+  }else{
+    const right=qData.chosenIdx===qData.correct;
+    const curP=Object.values(gsnap?.players||{}).find(p=>p.id===gsnap?.game?.turnOrder[gsnap?.game?.currentTurn])||{};
+    exp.textContent='💡 '+qData.e;exp.style.display='block';
+    res.innerHTML=right
+      ?`<div class="rbox win">✅ Richtig! +${qData.type==='bonus'?2:1} Punkt${qData.type==='bonus'?'e':''} für ${curP.name||''}!</div>`
+      :`<div class="rbox lose">❌ Falsch!${qData.type==='obstacle'?' 2 Felder zurück!':''}</div>`;
+    wb.style.display=canAnswer?'block':'none';
+  }
+  document.getElementById('q-ov').classList.add('open');
+}
+
+async function submitQ(idx,qData){
+  document.querySelectorAll('#q-list .abtn').forEach(b=>{b.disabled=true;b.onclick=null;});
+  const isCorrect = (idx === qData.correct);
+  if(isCorrect) soundCorrect(); else soundWrong();
+  await roomRef.child('game/question').update({state:'answered',chosenIdx:idx});
+}
+
+async function doWeiter(){
+  const qData=gsnap?.game?.question;if(!qData)return;
+  const right=qData.chosenIdx===qData.correct;
+  const pid=gsnap.game.turnOrder[gsnap.game.currentTurn];
+  if(right){
+    const pts=qData.type==='bonus'?2:1;
+    await roomRef.child('players/'+pid+'/score').set((gsnap.players[pid]?.score||0)+pts);
+    if(qData.type==='bonus'){await roomRef.child('game').update({phase:'roll',question:null});lastQkey='';return;}
+  }else if(qData.type==='obstacle'){
+    await roomRef.child('players/'+pid+'/pos').set(Math.max(0,(gsnap.players[pid]?.pos||0)-2));
+  }
+  lastQkey='';await nextTurn();
+}
+
+async function nextTurn(){
+  const g=gsnap.game;
+  await roomRef.child('game').update({currentTurn:(g.currentTurn+1)%g.turnOrder.length,phase:'roll',question:null});
+}
+
+// ══════════════════════════
+// WIN
+// ══════════════════════════
+function renderWin(){
+  goScreen('win');
+  // Sort by: 1) reached finish first, 2) highest score
+  const ps=Object.values(gsnap.players||{}).sort((a,b)=>{
+    const aWon=a.pos===BOARD.length-1?1:0;
+    const bWon=b.pos===BOARD.length-1?1:0;
+    if(bWon!==aWon) return bWon-aWon; // finisher first
+    return b.score-a.score;           // then by score
+  });
+  // Winner = first to finish OR highest score if nobody finished
+  const finisher=ps.find(p=>p.pos===BOARD.length-1);
+  const w=finisher||ps[0];
+  const wch=getChar(w.charId);
+
+  // Show winner name + figure big
+  document.getElementById('win-name').textContent=w.name;
+  document.getElementById('win-fig').innerHTML=`
+    <div style="width:110px;height:110px;border-radius:50%;background:${wch.bg};
+      display:flex;align-items:center;justify-content:center;margin:0 auto;
+      box-shadow:0 0 50px ${wch.color}88, 0 0 20px ${wch.color}44;
+      border:3px solid ${wch.color};animation:tIn .7s cubic-bezier(.34,1.56,.64,1);">
+      <svg viewBox="0 0 120 140" style="width:78px;height:92px;">
+        ${wch.svg.replace(/<svg[^>]*>/,'').replace('</svg>','')}
+      </svg>
+    </div>`;
+
+  // Scores list
+  const m=['🥇','🥈','🥉','4️⃣','5️⃣'];
+  document.getElementById('win-scores').innerHTML=ps.map((p,i)=>{
+    const ch=getChar(p.charId);
+    const isWinner=p.id===w.id;
+    return `<div class="sr" style="${isWinner?'border-color:'+ch.color+';box-shadow:0 0 12px '+ch.color+'44;':''}">
+      <span style="font-size:1.2rem">${m[i]}</span>
+      <div style="width:36px;height:36px;border-radius:50%;background:${ch.bg};
+        display:flex;align-items:center;justify-content:center;flex-shrink:0;
+        border:2px solid ${ch.color};">
+        <svg viewBox="0 0 120 140" style="width:24px;height:29px;">
+          ${ch.svg.replace(/<svg[^>]*>/,'').replace('</svg>','')}
+        </svg>
+      </div>
+      <span style="flex:1;font-weight:800;${isWinner?'color:'+ch.color:''}">${p.name}</span>
+      <span style="font-family:'Fredoka One',cursive;color:var(--gold);font-size:1.1rem">${p.score} ⭐</span>
+      ${p.pos===BOARD.length-1?'<span style="font-size:.75rem;background:var(--gold);color:#000;padding:2px 7px;border-radius:10px;font-weight:800;">ZIEL!</span>':''}
+    </div>`;
+  }).join('');
+  soundWin();
+  doConfetti();
+}
+
+// ══════════════════════════
+// HELPERS
+// ══════════════════════════
+function showW(m){document.getElementById('wm').textContent=m||'Lade...';document.getElementById('ws').classList.add('show');}
+function hideW(){document.getElementById('ws').classList.remove('show');}
+let tt;function toast(m,d=2500){const e=document.getElementById('toast');e.textContent=m;e.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>e.classList.remove('show'),d);}
+function doConfetti(){
+  const cv=document.getElementById('confetti');cv.width=innerWidth;cv.height=innerHeight;
+  const cx=cv.getContext('2d');
+  const cols=['#f59e0b','#ef4444','#3b82f6','#10b981','#a855f7'];
+  const bits=Array.from({length:130},()=>({x:Math.random()*cv.width,y:Math.random()*-200,w:7+Math.random()*10,h:4+Math.random()*7,sp:2+Math.random()*4,a:Math.random()*360,s:(Math.random()-.5)*5,c:cols[Math.floor(Math.random()*5)]}));
+  let f=0;
+  (function d(){cx.clearRect(0,0,cv.width,cv.height);bits.forEach(b=>{cx.save();cx.translate(b.x,b.y);cx.rotate(b.a*Math.PI/180);cx.fillStyle=b.c;cx.fillRect(-b.w/2,-b.h/2,b.w,b.h);cx.restore();b.y+=b.sp;b.a+=b.s;if(b.y>cv.height){b.y=-20;b.x=Math.random()*cv.width;}});if(++f<280)requestAnimationFrame(d);else cx.clearRect(0,0,cv.width,cv.height);})();
+}
+
+
+// ══════════════════════════
+// TEACHER MODE
+// ══════════════════════════
+let isTeacher = false;
+let teacherRooms = {}; // code -> ref
+let teacherSnaps = {}; // code -> snap
+
+function goTeacher(){
+  isTeacher = true;
+  goScreen('teacher');
+}
+
+async function doCreateTeacher(){
+  if(!db){ toast('Firebase nicht verbunden!'); return; }
+  if(Object.keys(teacherRooms).length >= 20){
+    toast('⚠️ Maximum 20 Gruppen gleichzeitig!', 3500);
+    return;
+  }
+  const roomTheme = getNextRoomName();
+  const code = mkCode();
+  showW('Raum wird erstellt...');
+  try{
+    const ref = db.ref('rooms/'+code);
+    await ref.set({
+      code, host:'teacher', status:'lobby',
+      groupName: roomTheme.name,
+      groupEmoji: roomTheme.emoji,
+      groupColor: roomTheme.color,
+      groupBg: roomTheme.bg,
+      players:{}, game:null, teacherRoom:true
+    });
+    teacherRooms[code] = ref;
+    ref.on('value', s=>{
+      if(!s.exists()) return;
+      teacherSnaps[code] = s.val();
+      renderTeacherRooms();
+    });
+    hideW();
+    toast(roomTheme.emoji+' '+roomTheme.name+' erstellt! ✅');
+  }catch(e){ hideW(); toast('Fehler: '+e.message); }
+}
+
+function renderTeacherRooms(){
+  const el = document.getElementById('teacher-rooms');
+  if(!el) return;
+  const codes = Object.keys(teacherSnaps);
+  if(codes.length===0){
+    el.innerHTML='<div style="text-align:center;padding:20px;color:var(--muted);font-size:.9rem;">📋 Noch keine Räume.<br>Gib einen Gruppennamen ein und drücke ➕</div>';
+    return;
+  }
+  el.innerHTML = codes.map(code=>{
+    const snap = teacherSnaps[code];
+    const ps = Object.values(snap.players||{});
+    const status = snap.status;
+    const statusLabel = status==='lobby'?'Warteraum':status==='playing'?'Läuft':'Beendet';
+    const statusClass = status==='lobby'?'rs-lobby':status==='playing'?'rs-playing':'rs-finished';
+    const playerList = ps.length===0
+      ? 'Noch keine Spieler'
+      : ps.map(p=>{
+          const ch = getChar(p.charId||'blue');
+          return `<span title="${p.name}" style="font-size:1rem;">${ch.svg.replace(/<svg[^>]*>/,'<svg viewBox="0 0 120 140" style="width:16px;height:19px;">').replace('</svg>','</svg>')}</span>`;
+        }).join(' ');
+
+    const gName = snap.groupName || code;
+    const playerRows = ps.map(p=>{
+      const ch = getChar(p.charId||'blue');
+      const svgInner = ch.svg.replace(/<svg[^>]*>/,'').replace('</svg>','');
+      return `<div style="display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.05);">
+        <div style="width:26px;height:26px;border-radius:50%;background:${ch.bg};display:flex;align-items:center;justify-content:center;flex-shrink:0;border:1.5px solid ${ch.color};">
+          <svg viewBox="0 0 120 140" style="width:17px;height:20px;">${svgInner}</svg>
+        </div>
+        <span style="font-weight:800;font-size:.82rem;flex:1;">${p.name||'?'}</span>
+        <span style="font-size:.72rem;background:var(--card);padding:1px 6px;border-radius:8px;color:${status==='playing'?'#6ee7b7':' var(--muted)'};">Feld ${(p.pos||0)+1}</span>
+        ${p.score>0?`<span style="font-size:.72rem;color:var(--gold);font-weight:800;">${p.score}⭐</span>`:''}
+      </div>`;
+    }).join('');
+
+    return `<div class="room-tile" style="flex-direction:column;gap:0;padding:0;overflow:hidden;">
+      <!-- Header -->
+      <div style="display:flex;align-items:center;gap:10px;padding:12px 14px;background:${snap.groupBg||'rgba(255,255,255,.04)'};border-bottom:1px solid var(--border);">
+        <span style="font-size:1.8rem;">${snap.groupEmoji||'🧬'}</span>
+        <div style="flex:1;">
+          <div style="font-family:'Fredoka One',cursive;font-size:1.15rem;color:#fff;">${gName}</div>
+          <div style="display:flex;align-items:center;gap:8px;margin-top:2px;">
+            <span style="font-family:'Fredoka One',cursive;font-size:1rem;letter-spacing:.1em;color:rgba(255,255,255,.8);">${code}</span>
+            <span class="room-status ${statusClass}">${statusLabel}</span>
+            <span style="font-size:.75rem;color:rgba(255,255,255,.7);">${ps.length} Spieler</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          ${status==='lobby'&&ps.length>=2?`<button class="btn btn-primary" style="padding:7px 13px;font-size:.82rem;" onclick="teacherStart('${code}')">▶ Start</button>`:''}
+          ${status==='playing'?`<span style="font-size:.75rem;background:rgba(16,185,129,.2);color:#6ee7b7;padding:4px 8px;border-radius:10px;font-weight:800;">🟢 Live</span>`:''}
+          <button style="background:none;border:none;cursor:pointer;font-size:1rem;opacity:.5;padding:4px;" onclick="deleteRoom('${code}')" title="Raum löschen">🗑</button>
+        </div>
+      </div>
+      <!-- Players -->
+      <div style="padding:10px 14px;">
+        ${ps.length===0
+          ? '<p style="color:var(--muted);font-size:.82rem;text-align:center;padding:6px 0;">Warte auf Schüler... Code teilen!</p>'
+          : playerRows}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function teacherStart(code){
+  const snap = teacherSnaps[code];
+  if(!snap) return;
+  const ps = Object.values(snap.players||{}).sort((a,b)=>a.order-b.order);
+  if(ps.length<2){ toast('Mindestens 2 Spieler nötig!'); return; }
+  const ref = teacherRooms[code];
+  await ref.update({
+    status:'playing',
+    game:{turnOrder:ps.map(p=>p.id),currentTurn:0,phase:'roll',question:null}
+  });
+  toast('Spiel gestartet! 🚀');
+}
+
+async function deleteRoom(code){
+  if(!confirm('Raum '+code+' wirklich löschen?')) return;
+  const ref = teacherRooms[code];
+  if(ref){ ref.off(); await ref.remove(); }
+  delete teacherRooms[code];
+  delete teacherSnaps[code];
+  renderTeacherRooms();
+  toast('Raum gelöscht.');
+}
+
+// ══════════════════════════
+// SOUND ENGINE (Web Audio API)
+// ══════════════════════════
+let audioCtx = null;
+let muted = false;
+
+function getAudio(){
+  if(!audioCtx) audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+  return audioCtx;
+}
+
+function toggleMute(){
+  muted = !muted;
+  document.getElementById('mute-btn').textContent = muted ? '🔇' : '🔊';
+}
+
+function playTone(freq, duration, type='sine', vol=0.3, delay=0){
+  if(muted) return;
+  try{
+    const ctx = getAudio();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, ctx.currentTime + delay);
+    gain.gain.setValueAtTime(vol, ctx.currentTime + delay);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + duration);
+    osc.start(ctx.currentTime + delay);
+    osc.stop(ctx.currentTime + delay + duration);
+  }catch(e){}
+}
+
+function soundDice(){
+  if(muted) return;
+  // Rattling dice sound
+  [0, 0.05, 0.10, 0.15, 0.20, 0.28].forEach((d,i) => {
+    playTone(200 + Math.random()*300, 0.04, 'square', 0.12, d);
+  });
+  // Final thud
+  playTone(80, 0.15, 'sine', 0.2, 0.32);
+}
+
+function soundMove(){
+  if(muted) return;
+  // Bouncy hop sound
+  playTone(400, 0.08, 'sine', 0.2, 0);
+  playTone(600, 0.08, 'sine', 0.15, 0.09);
+}
+
+function soundCorrect(){
+  if(muted) return;
+  // Happy ascending arpeggio
+  const notes = [523, 659, 784, 1047];
+  notes.forEach((f,i) => playTone(f, 0.18, 'sine', 0.25, i*0.1));
+  // Sparkle
+  playTone(2000, 0.3, 'sine', 0.08, 0.4);
+}
+
+function soundWrong(){
+  if(muted) return;
+  // Sad descending
+  playTone(300, 0.15, 'sawtooth', 0.18, 0);
+  playTone(220, 0.15, 'sawtooth', 0.18, 0.15);
+  playTone(160, 0.25, 'sawtooth', 0.18, 0.30);
+}
+
+function soundBonus(){
+  if(muted) return;
+  // Fanfare
+  const melody = [523,523,523,659,523,659,784];
+  melody.forEach((f,i) => playTone(f, 0.12, 'square', 0.2, i*0.1));
+}
+
+function soundObstacle(){
+  if(muted) return;
+  // Alarm/warning
+  playTone(440, 0.12, 'square', 0.2, 0);
+  playTone(440, 0.12, 'square', 0.2, 0.15);
+  playTone(330, 0.3,  'square', 0.2, 0.30);
+}
+
+function soundWin(){
+  if(muted) return;
+  // Victory fanfare
+  const melody = [523,523,523,784,659,587,523,784,659,587,523];
+  melody.forEach((f,i) => {
+    playTone(f,     0.18, 'square', 0.22, i*0.12);
+    playTone(f*1.5, 0.18, 'sine',   0.10, i*0.12);
+  });
+}
+
+function soundQuestion(){
+  if(muted) return;
+  // Curious ping
+  playTone(880, 0.1, 'sine', 0.2, 0);
+  playTone(1100, 0.1, 'sine', 0.15, 0.12);
+  playTone(880, 0.15, 'sine', 0.1, 0.24);
+}
+
+</script>
+</body>
+</html>
